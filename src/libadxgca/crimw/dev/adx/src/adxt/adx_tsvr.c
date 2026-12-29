@@ -1,0 +1,420 @@
+#include "cri/adx_dcd.h"
+#include "cri/adxt_internal.h"
+#include "cri/sj.h"
+#include "dolphin/types.h"
+#include "runtime/cstring.h"
+#include "cri/adx_tlk.h"
+
+#include "cri/adx_sjd.h"
+#include "cri/adx_stm.h"
+#include "cri/adx_errs.h"
+#include "cri/adx_rna.h"
+#include "cri/lsc.h"
+#include "cri/adx_amp.h"
+
+#include "runtime/asm_sequences.inc"
+
+enum {
+    ADXT_STATUS_DECODING_HEADER = 1,
+    ADXT_STATUS_BUFFERING = 2,
+    ADXT_STATUS_PLAYING = 3,
+    ADXT_STATUS_DRAINING = 4,
+    ADXT_STATUS_ERROR = 6,
+    ADXT_STREAM_TYPE_FILE = 0,
+    ADXT_STREAM_TYPE_RANGE = 1,
+    ADXT_STREAM_TYPE_MEMORY = 2,
+    ADXT_STREAM_TYPE_LINKED = 3,
+    ADXSJD_STATUS_HEADER_READY = 2,
+    ADXSJD_STATUS_INPUT_END = 3,
+    ADXSTM_STATUS_READING = 2,
+    ADXSTM_STATUS_END = 3,
+    ADXSTM_STATUS_ERROR = 4,
+    ADXT_SECTOR_SIZE = 0x800,
+    ADXT_MIN_PLAY_DATA = 0x40
+};
+
+typedef void (*AdxtEndDecodeInfoCallback)(
+    ADXTHandle* handle, s32 sample_rate, s32 channels, s32 total_samples);
+
+
+
+void adxt_nlp_trap_entry(void* object);
+
+static AdxtEndDecodeInfoCallback adxt_enddecinfo_cbfn = 0;
+s32 adxt_dbg_rna_ndata = 0;
+s32 adxt_dbg_ndt = 0;
+s32 adxt_dbg_nch = 0;
+
+static void adxt_stat_playing(ADXTHandle* handle) {
+    s32 decoder_channels;
+    s32 channel;
+
+    if (ADXSJD_GetStat(handle->decoder) == ADXSJD_STATUS_INPUT_END) {
+        decoder_channels = ADXSJD_GetNumChan(handle->decoder);
+        adxt_dbg_nch = decoder_channels;
+        for (channel = 0; channel < decoder_channels; channel++) {
+            adxt_dbg_ndt = handle->output_sj[channel]->interface->get_num_data(
+                handle->output_sj[channel], 1);
+            if (adxt_dbg_ndt >= ADXT_MIN_PLAY_DATA) {
+                break;
+            }
+        }
+        if (channel == decoder_channels) {
+            ADXRNA_SetTransSw(handle->rna, 0);
+            handle->status = ADXT_STATUS_DRAINING;
+        }
+    }
+}
+
+static void adxt_stat_prep(ADXTHandle* handle)
+{
+    AXRNAHandle* rna;
+    AdxSjdHandle* decoder;
+    s32 buffer_data;
+    s32 buffer_room;
+    s32 decoder_channels;
+    s32 channel;
+    s32 bytes;
+    SJ* output;
+    SJCK chunk;
+
+    rna = handle->rna;
+    decoder = handle->decoder;
+
+    buffer_data = ADXRNA_GetNumData(rna);
+    buffer_room = ADXRNA_GetNumRoom(rna);
+    if (buffer_data >= handle->maximum_decode_samples * 2 ||
+        buffer_room <= ADXSJD_GetBlkSmpl(decoder) ||
+        ADXSJD_GetStat(handle->decoder) == ADXSJD_STATUS_INPUT_END) {
+        if (handle->suppress_playback == 0) {
+            if (handle->paused == 0) {
+                ADXRNA_SetPlaySw(rna, 1);
+                handle->playback_time = 0;
+                handle->playback_start_vsync = adxt_vsync_cnt;
+            }
+            handle->status = ADXT_STATUS_PLAYING;
+        }
+        handle->decoder_ready = 1;
+    }
+    if (ADXSJD_GetStat(handle->decoder) == ADXSJD_STATUS_INPUT_END) {
+        decoder_channels = ADXT_GetNumChan(handle);
+        bytes = handle->maximum_decode_samples * decoder_channels * 2;
+        for (channel = 0; channel < decoder_channels; channel++) {
+            output = handle->output_sj[channel];
+
+            output->interface->get_chunk(output, 0, bytes, &chunk);
+            memset(chunk.data, 0, chunk.len);
+            output->interface->put_chunk(output, 1, &chunk);
+        }
+    }
+}
+
+static void adxt_stat_decend(ADXTHandle* handle)
+{
+    adxt_dbg_rna_ndata = ADXRNA_GetNumData(handle->rna);
+    if (ADXRNA_GetNumData(handle->rna) <= 0) {
+        ADXRNA_SetPlaySw(handle->rna, 0);
+        handle->status = 5;
+    }
+}
+
+void ADXT_ExecHndl(ADXTHandle* handle)
+{
+    if (handle == 0) {
+        ADXERR_CallErrFunc1("E02080842 ADXT_ExecHndl: parameter error");
+        return;
+    }
+
+    if (handle->status == ADXT_STATUS_PLAYING) {
+        adxt_stat_playing(handle);
+    } else if (handle->status == ADXT_STATUS_DECODING_HEADER) {
+        adxt_stat_decinfo(handle);
+    } else if (handle->status == ADXT_STATUS_BUFFERING) {
+        adxt_stat_prep(handle);
+    } else if (handle->status == ADXT_STATUS_DRAINING) {
+        adxt_stat_decend(handle);
+    }
+
+    if (handle->stream != 0 && ADXT_GetStat(handle) != 0) {
+        switch (handle->stream_type) {
+        case ADXT_STREAM_TYPE_FILE:
+        case ADXT_STREAM_TYPE_RANGE:
+            if (ADXSTM_GetStat(handle->stream) == ADXSTM_STATUS_END) {
+                ADXSJD_TermSupply(handle->decoder);
+            }
+            break;
+        case ADXT_STREAM_TYPE_MEMORY:
+            ADXSJD_TermSupply(handle->decoder);
+            break;
+        case ADXT_STREAM_TYPE_LINKED:
+            break;
+        }
+    }
+    if (handle->stream != 0 &&
+        ADXSTM_GetStat(handle->stream) == ADXSTM_STATUS_ERROR) {
+        handle->error_code = -1;
+        handle->status = ADXT_STATUS_ERROR;
+    }
+    if (handle->linked_stream_controller != 0 &&
+        LSC_GetStat(handle->linked_stream_controller) == ADXSTM_STATUS_END) {
+        handle->error_code = -1;
+        handle->status = ADXT_STATUS_ERROR;
+    }
+}
+
+void adxt_stat_decinfo(ADXTHandle* handle)
+{
+    signed char channel_error[32];
+    s32 transpose;
+    s32 fine_transpose;
+    AdxSjdHandle* decoder;
+    s32 sample_rate;
+    s32 loop_count;
+    s32 block_samples;
+    s32 loop_end_offset;
+    s32 eos_sector;
+    s32 channel_count;
+    s32 total_samples;
+    s32 output_bits;
+
+    decoder = handle->decoder;
+    transpose = 0;
+    fine_transpose = 0;
+    if ((handle->stream_type == ADXT_STREAM_TYPE_FILE ||
+         handle->stream_type == ADXT_STREAM_TYPE_RANGE) &&
+        handle->pending_stream_start == 1) {
+        if (ADXSTM_GetStat(handle->stream) == ADXSTM_STATUS_READING) {
+            return;
+        }
+        if (handle->stream_sj != 0) {
+            handle->stream_sj->interface->reset(handle->stream_sj);
+        }
+        adxt_start_stm(
+            handle, handle->pending_filename, handle->pending_directory,
+            handle->pending_file_offset, handle->pending_file_sectors);
+        handle->pending_stream_start = 0;
+    }
+    if (ADXSJD_GetStat(decoder) != ADXSJD_STATUS_HEADER_READY) {
+        return;
+    }
+    channel_count = ADXSJD_GetNumChan(decoder);
+    if (channel_count > handle->maximum_channels) {
+        ADXERR_ItoA2(
+            channel_count, handle->maximum_channels, channel_error, 16);
+        ADXERR_CallErrFunc2(
+            "E9081001 adxt_stat_decinfo: can't play this number of channels",
+            (char*)channel_error);
+        ADXT_Stop(handle);
+        return;
+    }
+
+    sample_rate = ADXSJD_GetSfreq(decoder);
+    loop_count = ADXSJD_GetNumLoop(decoder);
+    if (loop_count > 0) {
+        handle->maximum_decode_samples =
+            (sample_rate / handle->server_frequency) * 3;
+    } else {
+        handle->maximum_decode_samples =
+            ((sample_rate / handle->server_frequency) * 3) / 2;
+    }
+    block_samples = ADXSJD_GetBlkSmpl(decoder) * 2;
+    handle->maximum_decode_samples =
+        block_samples *
+        ((handle->maximum_decode_samples + block_samples) / block_samples);
+    ADXSJD_SetMaxDecSmpl(decoder, handle->maximum_decode_samples);
+
+    if (loop_count > 0) {
+        if (handle->stream_type == ADXT_STREAM_TYPE_MEMORY) {
+            handle->loop_end_sector_bytes = 0;
+        } else {
+            loop_end_offset = ADXSJD_GetLpEndOfst(decoder);
+            handle->loop_end_sector_bytes =
+                ADXT_SECTOR_SIZE - loop_end_offset % ADXT_SECTOR_SIZE;
+            eos_sector =
+                (loop_end_offset + ADXT_SECTOR_SIZE - 1) / ADXT_SECTOR_SIZE;
+            handle->loop_end_sector_bytes %= ADXT_SECTOR_SIZE;
+            handle->eos_sector = eos_sector;
+            ADXSTM_SetEos(handle->stream, eos_sector);
+            ADXSTM_EntryEosFunc(handle->stream, adxt_eos_entry, handle);
+        }
+        ADXSJD_GetLpEndPos(decoder);
+        handle->loop_sample_count = ADXSJD_GetLpStartPos(decoder);
+        ADXSJD_SetTrapNumSmpl(decoder, handle->loop_sample_count);
+        ADXSJD_SetTrapDtLen(decoder, 0);
+        ADXSJD_SetTrapCnt(decoder, 0);
+        ADXSJD_EntryTrapFunc(decoder, adxt_trap_entry_lps, handle);
+    } else {
+        if (handle->stream != 0) {
+            ADXSTM_SetEos(handle->stream, 0x7FFFFFFF);
+        }
+        ADXSJD_SetTrapNumSmpl(decoder, ADXSJD_GetTotalNumSmpl(decoder));
+        ADXSJD_SetTrapDtLen(decoder, 0);
+        ADXSJD_SetTrapCnt(decoder, 0);
+        ADXSJD_EntryTrapFunc(decoder, adxt_nlp_trap_entry, handle);
+    }
+
+    sample_rate = ADXSJD_GetSfreq(decoder);
+    channel_count = ADXSJD_GetNumChan(decoder);
+    total_samples = ADXSJD_GetTotalNumSmpl(decoder);
+    output_bits = ADXSJD_GetOutBps(decoder);
+    ADXRNA_SetBitPerSmpl(handle->rna, output_bits);
+    ADXRNA_SetSfreq(handle->rna, sample_rate);
+    ADXRNA_SetNumChan(handle->rna, channel_count);
+    ADXRNA_SetTotalNumSmpl(handle->rna, total_samples);
+    ADXRNA_SetOutVol(
+        handle->rna,
+        handle->output_volume + ADXSJD_GetDefOutVol(handle->decoder));
+    ADXT_GetTranspose(handle, &transpose, &fine_transpose);
+    if (transpose != 0 || fine_transpose != 0) {
+        ADXT_SetTranspose(handle, transpose, fine_transpose);
+    }
+    adxt_set_outpan(handle);
+    if (handle->amplifier != 0) {
+        ADXAMP_SetSfreq(handle->amplifier, sample_rate);
+    }
+    if (ADXSJD_GetFormat(decoder) == 2) {
+        u8* stream_header = ADXSJD_GetSpsdInfo(decoder);
+        ADXRNA_SetStmHdInfo(handle->rna, stream_header);
+    }
+    ADXRNA_SetTransSw(handle->rna, 1);
+    if (adxt_enddecinfo_cbfn != 0) {
+        adxt_enddecinfo_cbfn(
+            handle, sample_rate, channel_count, total_samples);
+    }
+    handle->status = ADXT_STATUS_BUFFERING;
+}
+
+asm void adxt_nlp_trap_entry(void* object)
+{
+    SEQ_adxt_nlp_trap_entry();
+}
+
+void adxt_set_outpan(ADXTHandle* handle)
+{
+    s32 default_pan[2];
+    s32 channel_count;
+    s32 channel;
+    s32 pan;
+
+    channel_count = ADXSJD_GetNumChan(handle->decoder);
+    for (channel = 0; channel < 2; channel++) {
+        default_pan[channel] = ADXSJD_GetDefPan(handle->decoder, channel);
+    }
+    if (channel_count == 1) {
+        pan = handle->output_pan[0];
+        if (pan == -128 && default_pan[0] == -128) {
+            ADXRNA_SetOutPan(handle->rna, 0, 0);
+        } else if (pan != -128 && default_pan[0] == -128) {
+            ADXRNA_SetOutPan(handle->rna, 0, pan);
+        } else if (pan == -128 && default_pan[0] != -128) {
+            ADXRNA_SetOutPan(handle->rna, 0, default_pan[0]);
+        } else {
+            ADXRNA_SetOutPan(handle->rna, 0, pan + default_pan[0]);
+        }
+        return;
+    }
+
+    pan = handle->output_pan[0];
+    if (pan == -128 && default_pan[0] == -128) {
+        ADXRNA_SetOutPan(handle->rna, 0, -15);
+    } else if (pan != -128 && default_pan[0] == -128) {
+        ADXRNA_SetOutPan(handle->rna, 0, pan);
+    } else if (pan == -128 && default_pan[0] != -128) {
+        ADXRNA_SetOutPan(handle->rna, 0, default_pan[0]);
+    } else {
+        ADXRNA_SetOutPan(handle->rna, 0, pan + default_pan[0]);
+    }
+    pan = handle->output_pan[1];
+    if (pan == -128 && default_pan[1] == -128) {
+        ADXRNA_SetOutPan(handle->rna, 1, 15);
+    } else if (pan != -128 && default_pan[1] == -128) {
+        ADXRNA_SetOutPan(handle->rna, 1, pan);
+    } else if (pan == -128 && default_pan[1] != -128) {
+        ADXRNA_SetOutPan(handle->rna, 1, default_pan[1]);
+    } else {
+        ADXRNA_SetOutPan(handle->rna, 1, pan + default_pan[1]);
+    }
+}
+
+void adxt_eos_entry(void* object)
+{
+    ADXTHandle* handle = object;
+    ADXStream* stream = handle->stream;
+    AdxSjdHandle* decoder = handle->decoder;
+    s32 loop_start_offset;
+
+    if (stream == 0 || decoder == 0) {
+        return;
+    }
+    loop_start_offset = ADXSJD_GetLpStartOfst(decoder);
+    if (handle->stream_loop_enabled == 0) {
+        ADXSJD_SetTrapNumSmpl(handle->decoder, -1);
+        ADXSTM_SetEos(handle->stream, 0x7FFFFFFF);
+    } else {
+        ADXSTM_Seek(stream, loop_start_offset / ADXT_SECTOR_SIZE);
+    }
+}
+
+void adxt_trap_entry(void* object)
+{
+    ADXTHandle* handle = object;
+    AdxSjdHandle* decoder = handle->decoder;
+    SJ* input = handle->input_sj;
+    SJCK chunk;
+    s32 loop_start_position;
+    s32 loop_start_offset;
+    s32 loop_end_position;
+    s32 loop_sample_count;
+
+    loop_start_position = ADXSJD_GetLpStartPos(decoder);
+    loop_start_offset = ADXSJD_GetLpStartOfst(decoder);
+    loop_end_position = ADXSJD_GetLpEndPos(decoder);
+    if ((handle->stream_type == ADXT_STREAM_TYPE_MEMORY ||
+         handle->stream_type == ADXT_STREAM_TYPE_LINKED) &&
+        handle->stream_loop_enabled == 0) {
+        ADXSJD_SetTrapNumSmpl(handle->decoder, -1);
+        return;
+    }
+    input->interface->get_chunk(
+        input, 1, handle->loop_end_sector_bytes, &chunk);
+    if (chunk.len < handle->loop_end_sector_bytes) {
+        ADXERR_CallErrFunc1("E8101201 adxt_trap_entry: not enough data");
+    }
+    input->interface->put_chunk(input, 0, &chunk);
+    ADXSJD_SetTrapCnt(decoder, 0);
+    loop_sample_count = loop_end_position - loop_start_position;
+    handle->loop_sample_count = loop_sample_count;
+    ADXSJD_SetTrapNumSmpl(decoder, loop_sample_count);
+    ADXSJD_SetTrapDtLen(decoder, loop_start_offset);
+    ADXSJD_SetDecPos(decoder, loop_start_position);
+    if (handle->stream_type == ADXT_STREAM_TYPE_MEMORY) {
+        input->interface->reset(input);
+        input->interface->get_chunk(
+            input, 1, loop_start_offset, &chunk);
+        input->interface->put_chunk(input, 0, &chunk);
+    }
+    ADXSJD_RestoreSnapshot(decoder);
+    handle->loop_count++;
+}
+
+void adxt_trap_entry_lps(void* object)
+{
+    ADXTHandle* handle = object;
+    AdxSjdHandle* decoder = handle->decoder;
+    s32 loop_start_position;
+    s32 loop_start_offset;
+    s32 loop_end_position;
+    s32 loop_sample_count;
+
+    loop_start_position = ADXSJD_GetLpStartPos(decoder);
+    loop_start_offset = ADXSJD_GetLpStartOfst(decoder);
+    loop_end_position = ADXSJD_GetLpEndPos(decoder);
+    ADXSJD_TakeSnapshot(decoder);
+    ADXSJD_SetTrapCnt(decoder, 0);
+    loop_sample_count = loop_end_position - loop_start_position;
+    handle->loop_sample_count = loop_sample_count;
+    ADXSJD_SetTrapNumSmpl(decoder, loop_sample_count);
+    ADXSJD_SetTrapDtLen(decoder, loop_start_offset);
+    ADXSJD_SetDecPos(decoder, loop_start_position);
+    ADXSJD_EntryTrapFunc(decoder, adxt_trap_entry, handle);
+}

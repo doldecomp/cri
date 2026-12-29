@@ -1,0 +1,599 @@
+#include "cri/adx_basic.h"
+#include "cri/adx_dcd.h"
+#include "cri/sj.h"
+#include "dolphin/types.h"
+#include "runtime/cstring.h"
+
+#include "runtime/asm_sequences.inc"
+#include "cri/adx_sjd.h"
+#include "cri/adx_errs.h"
+#include "cri/adx_crs.h"
+
+enum {
+    ADXSJD_MAX_HANDLES = 16,
+    ADXSJD_MAX_CHANNELS = 2,
+    ADXSJD_MAX_HEADER_SIZE = 0xC800,
+    ADXSJD_MAX_OUTPUT_CHUNK = 0x4000
+};
+
+typedef void (*AdxSjdOutputCallback)(
+    void* object, s32 channel, u8* data, s32 length);
+typedef void (*AdxSjdSetFrequency)(AdxBasicDecoder* decoder, s32 frequency);
+
+typedef struct AdxSjdHandle {
+    s8 used;
+    s8 status;
+    s8 channel_count;
+    s8 wait_for_input;
+    AdxBasicDecoder* decoder;
+    SJ* input;
+    SJ* output[ADXSJD_MAX_CHANNELS];
+    SJCK input_chunk;
+    SJCK output_chunk[ADXSJD_MAX_CHANNELS];
+    s32 decoded_samples;
+    s32 decoded_data_length;
+    s32 decode_position;
+    s32 max_decode_samples;
+    s32 trap_num_samples;
+    s32 trap_count;
+    s32 trap_data_length;
+    AdxSjdTrapCallback trap_callback;
+    void* trap_object;
+    AdxSjdOutputCallback output_callback;
+    void* output_object;
+    u8 spsd_info[0x40];
+    s32 header_length;
+    s32 link_switch;
+    s32 pending_leading_samples;
+    s32 pending_trailing_samples;
+} AdxSjdHandle;
+
+RETAIL_LAYOUT_CHECK(AdxSjdHandleSizeCheck, sizeof(AdxSjdHandle) == 0xA8);
+
+AdxSjdHandle adxsjd_obj[ADXSJD_MAX_HANDLES];
+AdxSjdSetFrequency pl2setsfreqfunc = 0;
+
+void adxsjd_decexec_start(AdxSjdHandle* handle);
+
+void ADXSJD_RestoreSnapshot(AdxSjdHandle* handle)
+{
+    ADXB_RestoreSnapshot(handle->decoder);
+}
+
+void ADXSJD_TakeSnapshot(AdxSjdHandle* handle)
+{
+    ADXB_TakeSnapshot(handle->decoder);
+}
+
+u8* ADXSJD_GetSpsdInfo(AdxSjdHandle* handle)
+{
+    return handle->spsd_info;
+}
+
+s16 ADXSJD_GetDefPan(AdxSjdHandle* handle, s32 channel)
+{
+    if (ADXB_GetAinfLen(handle->decoder) > 0 &&
+        (handle->status == 2 || handle->status == 3)) {
+        return ADXB_GetDefPan(handle->decoder, channel);
+    }
+    return -128;
+}
+
+s16 ADXSJD_GetDefOutVol(AdxSjdHandle* handle)
+{
+    if (ADXB_GetAinfLen(handle->decoder) > 0 &&
+        (handle->status == 2 || handle->status == 3)) {
+        return ADXB_GetDefOutVol(handle->decoder);
+    }
+    return 0;
+}
+
+s32 ADXSJD_GetLpEndOfst(AdxSjdHandle* handle)
+{
+    return ADXB_GetLpEndOfst(handle->decoder);
+}
+
+s32 ADXSJD_GetLpEndPos(AdxSjdHandle* handle)
+{
+    return ADXB_GetLpEndPos(handle->decoder);
+}
+
+s32 ADXSJD_GetLpStartOfst(AdxSjdHandle* handle)
+{
+    if (handle == 0) {
+        return 0;
+    }
+    return ADXB_GetLpStartOfst(handle->decoder);
+}
+
+s32 ADXSJD_GetLpStartPos(AdxSjdHandle* handle)
+{
+    return ADXB_GetLpStartPos(handle->decoder);
+}
+
+s32 ADXSJD_GetNumLoop(AdxSjdHandle* handle)
+{
+    return ADXB_GetNumLoop(handle->decoder);
+}
+
+s32 ADXSJD_GetTotalNumSmpl(AdxSjdHandle* handle)
+{
+    return ADXB_GetTotalNumSmpl(handle->decoder);
+}
+
+s32 ADXSJD_GetBlkSmpl(AdxSjdHandle* handle)
+{
+    return ADXB_GetBlkSmpl(handle->decoder);
+}
+
+s32 ADXSJD_GetOutBps(AdxSjdHandle* handle)
+{
+    return ADXB_GetOutBps(handle->decoder);
+}
+
+s32 ADXSJD_GetNumChan(AdxSjdHandle* handle)
+{
+    return ADXB_GetNumChan(handle->decoder);
+}
+
+s32 ADXSJD_GetSfreq(AdxSjdHandle* handle)
+{
+    return ADXB_GetSfreq(handle->decoder);
+}
+
+s32 ADXSJD_GetFormat(AdxSjdHandle* handle)
+{
+    return ADXB_GetFormat(handle->decoder);
+}
+
+void ADXSJD_SetTrapDtLen(AdxSjdHandle* handle, s32 length)
+{
+    handle->trap_data_length = length;
+}
+
+void ADXSJD_SetTrapCnt(AdxSjdHandle* handle, s32 count)
+{
+    handle->trap_count = count;
+}
+
+void ADXSJD_SetTrapNumSmpl(AdxSjdHandle* handle, s32 samples)
+{
+    handle->trap_num_samples = samples;
+}
+
+void ADXSJD_EntryTrapFunc(
+    AdxSjdHandle* handle, AdxSjdTrapCallback callback, void* object)
+{
+    handle->trap_callback = callback;
+    handle->trap_object = object;
+}
+
+void ADXSJD_SetLnkSw(AdxSjdHandle* handle, s32 link_switch)
+{
+    handle->link_switch = link_switch;
+}
+
+void ADXSJD_SetDecPos(AdxSjdHandle* handle, s32 position)
+{
+    handle->decode_position = position;
+}
+
+s32 ADXSJD_GetDecNumSmpl(AdxSjdHandle* handle)
+{
+    return handle->decoded_samples;
+}
+
+void ADXSJD_ExecServer(void)
+{
+    s32 index;
+
+    for (index = 0; index < ADXSJD_MAX_HANDLES; index++) {
+        if (adxsjd_obj[index].used == 1) {
+            ADXSJD_ExecHndl(&adxsjd_obj[index]);
+        }
+    }
+}
+
+static inline void adxsjd_pad_out(AdxSjdHandle* handle)
+{
+    SJCK chunk;
+    s32 channel;
+    s32 bytes;
+    s32 samples;
+    s32 chunk_bytes;
+
+    if (handle->pending_leading_samples <= 0) {
+        return;
+    }
+    ADXCRS_Lock();
+    bytes = handle->pending_leading_samples * 2;
+    for (channel = 0; channel < handle->channel_count; channel++) {
+        SJ_GetChunk(handle->output[channel], 0, 0x7FFFFFFF, &chunk);
+        chunk_bytes = chunk.len;
+        if (bytes < chunk_bytes) {
+            chunk_bytes = bytes;
+        }
+        bytes = chunk_bytes;
+        SJ_UngetChunk(handle->output[channel], 0, &chunk);
+    }
+    samples = bytes / 2;
+    bytes = samples * 2;
+    if (bytes > 0) {
+        for (channel = 0; channel < handle->channel_count; channel++) {
+            SJ_GetChunk(handle->output[channel], 0, bytes, &chunk);
+            memset(chunk.data, 0, bytes);
+            SJ_PutChunk(handle->output[channel], 1, &chunk);
+        }
+        handle->pending_leading_samples -= samples;
+    }
+    ADXCRS_Unlock();
+}
+
+static void adxsjd_decexec_end(AdxSjdHandle* handle)
+{
+    SJCK decoded_chunk;
+    SJCK remainder;
+    s32 output_samples;
+    AdxBasicDecoder* decoder;
+    s32 decoded_length;
+    SJ* input;
+    s32 decoded_samples;
+    s32 channel;
+
+    decoder = handle->decoder;
+    input = handle->input;
+    output_samples = ADXB_GetTotalNumSmpl(decoder);
+    decoded_length = ADXB_GetDecDtLen(decoder);
+    decoded_samples = ADXB_GetDecNumSmpl(decoder);
+    output_samples -= handle->decode_position;
+    if (decoded_samples < output_samples) {
+        output_samples = decoded_samples;
+    }
+    SJ_SplitChunk(
+        &handle->input_chunk, decoded_length, &decoded_chunk, &remainder);
+    SJ_PutChunk(input, 0, &decoded_chunk);
+    SJ_UngetChunk(input, 1, &remainder);
+    for (channel = 0; channel < ADXB_GetNumChan(handle->decoder); channel++) {
+        SJ_SplitChunk(
+            &handle->output_chunk[channel], output_samples * 2,
+            &decoded_chunk, &remainder);
+        if (handle->output_callback != 0) {
+            handle->output_callback(
+                handle->output_object, channel, decoded_chunk.data,
+                decoded_chunk.len);
+        }
+        SJ_PutChunk(handle->output[channel], 1, &decoded_chunk);
+        SJ_UngetChunk(handle->output[channel], 0, &remainder);
+    }
+    handle->decoded_samples += output_samples;
+    handle->decoded_data_length += decoded_length;
+    handle->decode_position += output_samples;
+    handle->trap_count += output_samples;
+    handle->trap_data_length += decoded_length;
+    ADXB_Reset(decoder);
+}
+
+static inline void adxsjd_rawexec_end(AdxSjdHandle* handle)
+{
+    AdxBasicDecoder* decoder;
+    s32 output_samples;
+    s32 decoded_length;
+    s32 decoded_samples;
+
+    decoder = handle->decoder;
+    output_samples = ADXB_GetTotalNumSmpl(decoder);
+    decoded_length = ADXB_GetDecDtLen(decoder);
+    decoded_samples = ADXB_GetDecNumSmpl(decoder);
+    output_samples -= handle->decode_position;
+    if (decoded_samples < output_samples) {
+        output_samples = decoded_samples;
+    }
+    handle->decoded_samples += output_samples;
+    handle->decoded_data_length += decoded_length;
+    handle->decode_position += output_samples;
+}
+
+static inline void adxsjd_decode(AdxSjdHandle* handle)
+{
+    AdxBasicDecoder* decoder;
+    s32 status;
+    s32 format;
+
+    status = handle->status;
+    if (status == 2) {
+        decoder = handle->decoder;
+        if (ADXB_GetStat(decoder) == 0) {
+            adxsjd_decexec_start(handle);
+        }
+        ADXB_ExecHndl(decoder);
+        if (ADXB_GetStat(decoder) == 3) {
+            adxsjd_decexec_end(handle);
+        }
+        format = decoder->format_type;
+        if (format == 10 || format == 20 ||
+            (u16)(format - 11) <= 1 || format == 15) {
+            adxsjd_rawexec_end(handle);
+        }
+    } else if (status == 1) {
+        adxsjd_decode_prep(handle);
+    }
+}
+
+static inline void adxsjd_skip_out(AdxSjdHandle* handle)
+{
+    SJCK chunk;
+    s32 channel;
+    s32 bytes;
+    s32 samples;
+    s32 chunk_bytes;
+
+    if (handle->pending_trailing_samples <= 0) {
+        return;
+    }
+    ADXCRS_Lock();
+    bytes = handle->pending_trailing_samples * 2;
+    for (channel = 0; channel < handle->channel_count; channel++) {
+        SJ_GetChunk(handle->output[channel], 1, 0x7FFFFFFF, &chunk);
+        chunk_bytes = chunk.len;
+        if (bytes < chunk_bytes) {
+            chunk_bytes = bytes;
+        }
+        bytes = chunk_bytes;
+        SJ_UngetChunk(handle->output[channel], 1, &chunk);
+    }
+    samples = bytes / 2;
+    bytes = samples * 2;
+    if (bytes > 0) {
+        for (channel = 0; channel < handle->channel_count; channel++) {
+            SJ_GetChunk(handle->output[channel], 1, bytes, &chunk);
+            SJ_PutChunk(handle->output[channel], 0, &chunk);
+        }
+        handle->pending_trailing_samples -= samples;
+    }
+    ADXCRS_Unlock();
+}
+
+void ADXSJD_ExecHndl(AdxSjdHandle* handle)
+{
+    adxsjd_pad_out(handle);
+    adxsjd_decode(handle);
+    adxsjd_skip_out(handle);
+}
+
+asm void adxsjd_decexec_start(AdxSjdHandle* handle)
+{
+    SEQ_adxsjd_decexec_start();
+}
+
+short* adxsjd_get_wr(
+    void* object, s32* write_position, s32* writable_samples,
+    s32* limit_samples)
+{
+    AdxSjdHandle* handle = object;
+    SJ* first_output = handle->output[0];
+    s32 channel;
+    s32 samples;
+    s32 available_samples;
+
+    for (channel = 0; channel < ADXB_GetNumChan(handle->decoder); channel++) {
+        SJ_GetChunk(
+            handle->output[channel], 0, ADXSJD_MAX_OUTPUT_CHUNK,
+            &handle->output_chunk[channel]);
+    }
+
+    *write_position =
+        (handle->output_chunk[0].data - SJRBF_GetBufPtr(first_output)) / 2;
+    samples = handle->max_decode_samples;
+    available_samples = handle->output_chunk[0].len / 2;
+    if (available_samples < samples) {
+        samples = available_samples;
+    }
+    *writable_samples = samples;
+    if (handle->trap_num_samples >= 0) {
+        *limit_samples = handle->trap_num_samples - handle->trap_count;
+    } else {
+        *limit_samples = 0x1FFFFFFF;
+    }
+    return ADXB_GetPcmBuf(handle->decoder);
+}
+
+void adxsjd_decode_prep(AdxSjdHandle* handle)
+{
+    AdxBasicDecoder* decoder = handle->decoder;
+    SJ* input = handle->input;
+    SJCK chunk;
+    SJCK other;
+    s32 skip;
+    s32 remaining;
+    s32 header_length;
+
+    SJ_GetChunk(input, 1, ADXSJD_MAX_HEADER_SIZE, &chunk);
+    skip = 0;
+    remaining = chunk.len;
+    while (remaining > 0) {
+        if (((signed char*)chunk.data)[skip] != 0) {
+            break;
+        }
+        skip++;
+        remaining--;
+    }
+    SJ_SplitChunk(&chunk, skip, &other, &chunk);
+    SJ_PutChunk(input, 0, &other);
+
+    if (chunk.len < 16) {
+        SJ_UngetChunk(input, 1, &chunk);
+        return;
+    }
+
+    header_length = ADXB_DecodeHeader(
+        decoder, (signed char*)chunk.data, chunk.len);
+    if (header_length == 0 || header_length > chunk.len) {
+        SJ_UngetChunk(input, 1, &chunk);
+        return;
+    }
+
+    if (header_length < 0) {
+        if (decoder->raw_format_type != 0) {
+            ADXB_SetDefPrm(decoder);
+            header_length = 0;
+        } else {
+            SJ_UngetChunk(input, 1, &chunk);
+            ADXERR_CallErrFunc2("E03010901 ADXB_DecodeHeader: ",
+                                "Can not decode this file format.");
+            handle->status = 4;
+            return;
+        }
+    }
+
+    handle->header_length = header_length;
+    if (ADXB_GetFormat(decoder) == 4) {
+        handle->wait_for_input = 1;
+    }
+    if (ADXB_GetFormat(decoder) == 2) {
+        memcpy(handle->spsd_info, chunk.data,
+               chunk.len < (int)sizeof(handle->spsd_info)
+                   ? chunk.len : (int)sizeof(handle->spsd_info));
+    }
+
+    {
+        s32 format = ADXB_GetFormat(decoder);
+        if ((u32)(format - 10) <= 2 || format == 20 || format == 15) {
+            SJ_UngetChunk(input, 1, &chunk);
+        } else {
+            SJ_SplitChunk(&chunk, header_length, &chunk, &other);
+            SJ_PutChunk(input, 0, &chunk);
+            SJ_UngetChunk(input, 1, &other);
+        }
+    }
+
+    if (decoder->pl2_context != 0 && pl2setsfreqfunc != 0) {
+        pl2setsfreqfunc(decoder, decoder->sample_rate);
+    }
+    handle->status = 2;
+}
+
+void ADXSJD_Stop(AdxSjdHandle* handle)
+{
+    ADXB_Stop(handle->decoder);
+    handle->status = 0;
+}
+
+void ADXSJD_Start(AdxSjdHandle* handle)
+{
+    handle->header_length = 0;
+    handle->decoded_samples = 0;
+    handle->decoded_data_length = 0;
+    handle->decode_position = 0;
+    handle->max_decode_samples = 0x7FFFFFFF;
+    handle->trap_num_samples = -1;
+    handle->trap_count = 0;
+    handle->trap_data_length = 0;
+    handle->wait_for_input = 0;
+    handle->pending_leading_samples = 0;
+    handle->pending_trailing_samples = 0;
+    handle->status = 1;
+}
+
+void ADXSJD_TermSupply(AdxSjdHandle* handle)
+{
+    ADXB_AhxTermSupply(handle->decoder);
+}
+
+void ADXSJD_SetMaxDecSmpl(AdxSjdHandle* handle, s32 samples)
+{
+    handle->max_decode_samples = samples;
+    ADXB_SetAhxDecSmpl(handle->decoder, samples);
+}
+
+void ADXSJD_SetInSj(AdxSjdHandle* handle, SJ* input)
+{
+    handle->input = input;
+    ADXB_SetAhxInSj(handle->decoder, input);
+}
+
+s32 ADXSJD_GetStat(AdxSjdHandle* handle)
+{
+    return handle->status;
+}
+
+void ADXSJD_Destroy(AdxSjdHandle* handle)
+{
+    AdxBasicDecoder* decoder;
+
+    if (handle != 0) {
+        decoder = handle->decoder;
+        if (decoder != 0) {
+            handle->decoder = 0;
+            ADXB_Destroy(decoder);
+        }
+        ADXCRS_Lock();
+        memset(handle, 0, sizeof(*handle));
+        ADXCRS_Unlock();
+    }
+}
+
+AdxSjdHandle* ADXSJD_Create(SJ* input, s32 channel_count, SJ** output)
+{
+    u8* pcm_buffer;
+    s32 pcm_size;
+    s32 index;
+    SJ* first_output;
+    s32 pcm_extra;
+    AdxSjdHandle* handle;
+
+    first_output = output[0];
+    for (index = 0; index < ADXSJD_MAX_HANDLES; index++) {
+        if (adxsjd_obj[index].used == 0) {
+            break;
+        }
+    }
+    if (index == ADXSJD_MAX_HANDLES) {
+        return 0;
+    }
+    handle = &adxsjd_obj[index];
+
+    pcm_buffer = SJRBF_GetBufPtr(first_output);
+    pcm_size = SJRBF_GetBufSize(first_output) / 2;
+    pcm_extra = SJRBF_GetXtrSize(first_output) / 2;
+    handle->decoder = ADXB_Create(
+        channel_count, (s16*)pcm_buffer, pcm_size, pcm_size + pcm_extra);
+    if (handle->decoder == 0) {
+        return 0;
+    }
+
+    ADXB_EntryGetWrFunc(handle->decoder, adxsjd_get_wr, handle);
+    handle->input = input;
+    handle->channel_count = channel_count;
+    for (index = 0; index < channel_count; index++) {
+        handle->output[index] = output[index];
+    }
+    handle->status = 0;
+    handle->header_length = 0;
+    handle->decoded_samples = 0;
+    handle->decoded_data_length = 0;
+    handle->decode_position = 0;
+    handle->max_decode_samples = 0x7FFFFFFF;
+    handle->trap_num_samples = -1;
+    handle->trap_count = 0;
+    handle->trap_data_length = 0;
+    handle->wait_for_input = 0;
+    handle->pending_leading_samples = 0;
+    handle->pending_trailing_samples = 0;
+    handle->trap_callback = 0;
+    handle->trap_object = 0;
+    handle->output_callback = 0;
+    handle->output_object = 0;
+    handle->used = 1;
+    return handle;
+}
+
+void ADXSJD_Finish(void)
+{
+    memset(adxsjd_obj, 0, sizeof(adxsjd_obj));
+}
+
+void ADXSJD_Init(void)
+{
+    ADXB_Init();
+    memset(adxsjd_obj, 0, sizeof(adxsjd_obj));
+}

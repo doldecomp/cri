@@ -1,0 +1,7 @@
+object_base: orig/GF7J01
+object: sys/main.dol
+hash: defaf4b967dfc46f8c9da6c0d84af01f53c9d92a
+symbols: config/GF7J01/symbols.txt
+splits: config/GF7J01/splits.txt
+mw_comment_version: 10
+write_asm: true

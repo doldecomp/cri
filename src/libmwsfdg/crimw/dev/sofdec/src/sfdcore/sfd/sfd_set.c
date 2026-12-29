@@ -1,0 +1,104 @@
+#include "sofdec/sfd_error.h"
+#include "sofdec/sfd_library.h"
+#include "sofdec/sfd_player.h"
+#include "sofdec/sfd_transport.h"
+
+static int sfset_IsCondValid(SfdHandle* handle, int condition,
+                             SfdConditionValue value)
+{
+    if (condition == 6 && value == 1 && SFTRN_IsSetup(handle, 3) == 0) {
+        return 0;
+    }
+    if (condition == 5 && value == 1 && SFTRN_IsSetup(handle, 2) == 0) {
+        return 0;
+    }
+    return 1;
+}
+
+static void sfset_SetUsrCond(SfdHandle* handle, int condition,
+                             SfdConditionValue value)
+{
+    if (sfset_IsCondValid(handle, condition, value) != 0) {
+        handle->conditions_secondary[condition] = value;
+    }
+}
+
+int SFD_GetTrHn(SfdHandle* handle, int transport_index, void** output)
+{
+    void* context;
+
+    if (SFLIB_CheckHn(handle) != 0) {
+        return SFLIB_SetErr(0, 0xFF000117);
+    }
+    context = handle->transports[transport_index].context;
+    if (context == 0) {
+        *output = 0;
+    } else {
+        *output = *(void**)context;
+    }
+    return 0;
+}
+
+SfdConditionValue SFSET_GetCond(SfdHandle* handle, int condition)
+{
+    return handle->conditions_primary[condition];
+}
+
+int SFD_GetCond(SfdHandle* handle, int condition, int* value)
+{
+    if (handle == 0) {
+        *value = SFLIB_libwork.default_conditions[condition];
+    } else {
+        if (SFLIB_CheckHn(handle) != 0) {
+            return SFLIB_SetErr(0, 0xFF000113);
+        }
+        *value = handle->conditions_primary[condition];
+    }
+    return 0;
+}
+
+void SFSET_SetCond(SfdHandle* handle, int condition,
+                   SfdConditionValue value)
+{
+    if (sfset_IsCondValid(handle, condition, value) != 0) {
+        handle->conditions_primary[condition] = value;
+    }
+}
+
+static void sfset_SetCondAll(int condition, SfdConditionValue value)
+{
+    SfdHandle** p;
+    int i;
+    SfdHandle* hn;
+
+    p = SFLIB_libwork.handles;
+    for (i = 0; i < 8; i++, p++) {
+        hn = *p;
+        if (hn != 0) {
+            SFSET_SetCond(hn, condition, value);
+        }
+    }
+    SFLIB_libwork.default_conditions[condition] = value;
+}
+
+int SFD_SetCond(SfdHandle* handle, int condition, SfdConditionValue value)
+{
+    if (handle == 0) {
+        sfset_SetCondAll(condition, value);
+    } else {
+        if (SFLIB_CheckHn(handle) != 0) {
+            return SFLIB_SetErr(0, 0xFF000112);
+        }
+        SFSET_SetCond(handle, condition, value);
+        sfset_SetUsrCond(handle, condition, value);
+    }
+    return 0;
+}
+
+int SFD_GetHnStat(SfdHandle* handle)
+{
+    if (SFLIB_CheckHn(handle) != 0) {
+        SFLIB_SetErr(0, 0xFF000111);
+    }
+    return handle->playback_state;
+}

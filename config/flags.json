@@ -1,0 +1,18 @@
+{
+  "adx_fini.c": "-O2,p",
+  "adx_mgc.c": "-O2,p -inline noauto,deferred",
+  "adx_stmc.c": "-inline auto,deferred",
+  "adx_tlk.c": "-O4,p -sdata 0 -sdata2 0 -str reuse,readonly -use_lmw_stmw on -lang=c++ -inline auto,deferred",
+  "cftfx.c": "-inline auto,deferred",
+  "cftyp422_ppc.c": "-inline noauto -pragma \"force_active on\"",
+  "cmptime.c": "-O1",
+  "dct_fsri.c": "-pragma \"opt_loop_invariants off\"",
+  "gcci_sub.c": "-O1 -pragma \"explicit_zero_data on\"",
+  "lsc.c": "-inline auto,deferred",
+  "mpv_dec.c": "-O3",
+  "mpv_lib.c": "-inline auto,deferred",
+  "mpv_vlc.c": "-inline noauto,deferred",
+  "mwsfdlib.c": "-inline auto,deferred",
+  "mwsfdsfx.c": "-pragma \"opt_propagation off\"",
+  "sfd_mpv.c": "-inline auto,deferred"
+}

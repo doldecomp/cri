@@ -1,0 +1,417 @@
+#include "sofdec/mpv_mc.h"
+#include "sofdec/mpv_abdec.h"
+#include "runtime/cstring.h"
+#include "dolphin/base/PPCArch.h"
+#include "sofdec/uty_mem.h"
+#include "cri/cri_build.h"
+#include "runtime/asm_sequences.inc"
+
+struct MPVLibWork {
+    int conditions[17];
+    int field_44;
+    u32 flags;
+    void* field_4C;
+    MPVIndexWork* index_work;
+    int handle_count;
+    MPVContext* handles;
+};
+
+const char MPVLIB_version_str[0x54] =
+    "\nCRI MPV/GC Ver.1.933 Build:" MPV_BUILD_DATE " " MPV_BUILD_TIME "\n\0"
+    CRI_BUILD_APPEND;
+static const int mpvlib_cond_dfl[17] = {
+    0, 1, 1, 0, 0, 0, 3, 0x7FFFFFFF, (int)MPV_MbCbFn,
+    0, 0, 0, 0, 0, 0, 0, 0x5A5A5A5A
+};
+const int mpvlib_siz_mpvwork = sizeof(struct MPVLibWork);
+const int mpvlib_siz_mpvobj = MPV_DECODER_VERSION_SIZE;
+const int mpvlib_siz_mpvixa = sizeof(MPVIndexWork);
+
+static const char* cri_verstr_ptr;
+static struct MPVLibWork mpvlib_libwork;
+void* mpvlib_iix;
+void* mpvlib_oix;
+static MPVContext* mpvlib_mpvobj;
+u8* mpv_clip_0_255_base;
+u8 mpv_clip_0_255_tbl[0x400];
+int mpvlib_use_lc;
+
+static MPVContext* mpvlib_InitHn(MPVContext* handle);
+static MPVContext* mpvlib_SearchFreeHn(void);
+static void mpvlib_InitPicAtr(MPVPictureAttributes* attributes);
+
+static inline int mpvlib_CheckHandle(MPVContext* handle)
+{
+    mpvlib_mpvobj = handle;
+    if (handle == 0) {
+        return -1;
+    }
+    if (handle->state != 2) {
+        return -1;
+    }
+    return 0;
+}
+
+int MPV_Init(int handle_count, void* work)
+{
+    static const u32 test_wrok = 0x01020304;
+    s32 siz_mcbuf = 0x380;
+    s32 siz_obj = sizeof(MPVContext);
+    u8* after_handles;
+    MPVContext* handles;
+    register MPVIndexWork* index_work;
+    register int i;
+    u32 hid2;
+    int error;
+    u8* wk;
+    u8* clip;
+    int count;
+    MPVContext* current;
+
+    cri_verstr_ptr = MPVLIB_version_str;
+    if ((siz_mcbuf & 0x1F) != 0) {
+        error = MPVERR_SetCode(0, 0xFF03FF06);
+    } else if (MPVVLC_IsVlcSizErr() != 0) {
+        error = MPVERR_SetCode(0, 0xFF03FF03);
+    } else if ((u32)siz_obj > 0x2000) {
+        error = MPVERR_SetCode(0, 0xFF03FF01);
+    } else if (mpvlib_cond_dfl[16] != 0x5A5A5A5A) {
+        error = MPVERR_SetCode(0, 0xFF03FF02);
+    } else if (MPVDEC_CheckVersion("1.933", MPV_DECODER_VERSION_SIZE,
+                                   sizeof(MPVPictureAttributes)) != 0) {
+        error = MPVERR_SetCode(0, 0xFF03FF07);
+    } else {
+        if (*(const u8*)&test_wrok != 1) {
+            for (;;) {
+                ((void (*)(void))-1)();
+            }
+        }
+        error = 0;
+    }
+    if (error != 0) {
+        if (error == 0xFF03FF05) {
+            return error;
+        }
+        for (;;) {
+        }
+    }
+
+    asm {
+        SEQ_MPV_Init_MfHid2()
+        SEQ_MPV_Init_StHid2()
+    }
+    if (mpvlib_use_lc == 0) {
+        hid2 &= ~0x10000000;
+    }
+    mpvlib_libwork.flags = hid2;
+    wk = work;
+    if (mpvlib_libwork.field_44 != 0) {
+        wk = (u8*)((u32)work | 0x02000000);
+    }
+    handles = (MPVContext*)(((u32)wk + 0x1F) & ~0x1F);
+    UTY_MemsetDword((unsigned int*)handles, 0,
+                    (((u32)handle_count << 13) + 0x2000) >> 2);
+    after_handles = (u8*)handles + handle_count * sizeof(MPVContext);
+    index_work = (MPVIndexWork*)(after_handles + 0x3A0);
+    if ((mpvlib_libwork.flags & 0x10000000) != 0) {
+        for (i = 0; i < (int)sizeof(MPVIndexWork); i += 0x20) {
+            asm { SEQ_MPV_Init_DcbiDcbzLine(index_work, i) }
+        }
+    }
+
+    UTY_MemcpyDword((unsigned int*)mpvlib_libwork.conditions,
+                    (unsigned int*)mpvlib_cond_dfl,
+                    sizeof(handles->condition_state.conditions) / sizeof(unsigned int));
+    mpvlib_libwork.field_4C = after_handles;
+    mpvlib_libwork.index_work = index_work;
+    mpvlib_libwork.handle_count = handle_count;
+    mpvlib_libwork.handles = handles;
+
+    MPVERR_Init();
+    MPVHDEC_Init();
+    MPVFRM_Init();
+    MPVVLC_Init(index_work->vlc, index_work);
+    MPVBDEC_Init(index_work);
+    MPVUMC_Init();
+    MPVCMC_Init();
+
+    clip = mpv_clip_0_255_tbl;
+    for (i = 0; i < 0x180; i++) {
+        *clip++ = 0;
+    }
+    for (i = 0; i < 0x100; i++) {
+        *clip++ = i;
+    }
+    for (i = 0; i < 0x180; i++) {
+        *clip++ = 0xFF;
+    }
+    mpv_clip_0_255_base = &mpv_clip_0_255_tbl[0x180];
+    if (index_work->clip_tbl != 0) {
+        UTY_MemcpyDword((unsigned int*)index_work->clip_tbl,
+                        (unsigned int*)mpv_clip_0_255_tbl,
+                        sizeof(mpv_clip_0_255_tbl) / sizeof(unsigned int));
+        mpv_clip_0_255_base = &index_work->clip_tbl[0x180];
+    }
+    count = mpvlib_libwork.handle_count;
+    current = mpvlib_libwork.handles;
+    for (i = 0; i < count; i++) {
+        current->state = 1;
+        current++;
+    }
+
+    DCT_FsriInit();
+    DCT_FsriInitScaleTbl(index_work->coefficient_scale);
+    MPVM2V_Init();
+    return 0;
+}
+
+static void mpvlib_InitPicAtr(MPVPictureAttributes* attributes)
+{
+    memset(attributes, 0, 4);
+    attributes->width = 0;
+    attributes->height = 0;
+    attributes->macroblocks_per_row = 0;
+    attributes->macroblock_rows = 0;
+    attributes->frame_rate_code = 0;
+    attributes->temporal_reference = 0;
+    attributes->picture_type = 0;
+    attributes->drop_frame_flag = 0;
+    attributes->time_code_hours = 0;
+    attributes->time_code_minutes = 0;
+    attributes->time_code_seconds = 0;
+    attributes->time_code_pictures = 0;
+    attributes->group_count = 0;
+    attributes->sequence_header_count = 0;
+    attributes->field_38 = 3;
+    attributes->field_3C = 1;
+    attributes->field_40 = 1;
+    attributes->field_44 = 1;
+    attributes->bit_rate = 0;
+    attributes->vbv_buffer_size = 0;
+    attributes->field_50 = -1;
+    attributes->field_52 = -1;
+    attributes->field_54 = 0;
+    attributes->field_55 = -1;
+    attributes->field_56 = -1;
+    attributes->field_57 = -1;
+    attributes->field_58 = 0;
+    attributes->aspect_ratio = 1;
+    attributes->constrained_parameters = 0;
+    attributes->field_5B = 0;
+    attributes->field_5C = 0;
+    attributes->field_5D = 0xFF;
+    attributes->field_5E = -1;
+    attributes->field_5F = -1;
+    attributes->field_60 = -1;
+    attributes->field_61 = 0;
+    attributes->field_62 = 0xFF;
+    attributes->field_63 = 0xFF;
+    attributes->field_64 = 0xFF;
+}
+
+void MPV_Finish(void)
+{
+    register int i;
+    register MPVIndexWork* index_work;
+
+    MPVUMC_Finish();
+    MPVM2V_Finish();
+    index_work = mpvlib_libwork.index_work;
+    if ((mpvlib_libwork.flags & 0x10000000) != 0) {
+        for (i = 0; i < (int)sizeof(MPVIndexWork); i += 0x20) {
+            asm { SEQ_MPV_Finish_DcbiLine(index_work, i) }
+        }
+    }
+}
+
+MPVContext* MPV_Create(void)
+{
+    register MPVContext* handle;
+    register int i;
+    register MPVContext* free_handle;
+
+    free_handle = mpvlib_SearchFreeHn();
+    handle = free_handle;
+    if (handle == 0) {
+        return 0;
+    }
+
+    if ((mpvlib_libwork.flags & 0x10000000) != 0) {
+        for (i = 0; i < sizeof(*handle); i += 0x20) {
+            asm { SEQ_MPV_Create_DcbiDcbzLine(free_handle, i) }
+        }
+    }
+    handle = mpvlib_InitHn(handle);
+    handle->m2v_handle = MPVM2V_Create();
+    return handle;
+}
+
+static MPVContext* mpvlib_SearchFreeHn(void)
+{
+    MPVContext* handle = mpvlib_libwork.handles;
+    int index;
+
+    for (index = 0; index < mpvlib_libwork.handle_count; index++) {
+        if (handle->state == 1) {
+            return handle;
+        }
+        handle++;
+    }
+    return 0;
+}
+
+static MPVContext* mpvlib_InitHn(MPVContext* handle)
+{
+    MPVIndexWork* index_work = mpvlib_libwork.index_work;
+    DctFsriParams* dct_params;
+    int index;
+
+    handle->run_level_8 = mpvvlc_run_level_8;
+    handle->run_level_4 = mpvvlc_run_level_4 - 8;
+    handle->run_level_2 = mpvvlc_run_level_2 - 16;
+    handle->run_level_1 = mpvvlc_run_level_1 - 16;
+    handle->run_level_0a = mpvvlc_run_level_0a;
+    handle->run_level_0b = mpvvlc_run_level_0b;
+    handle->run_level_0c = mpvvlc_run_level_0c;
+    handle->vlc_group = index_work->vlc_group;
+    handle->vlc_desc = index_work->vlc_desc;
+    handle->scan = index_work->scan;
+    handle->dc_sign_masks = index_work->dc_sign_masks;
+    handle->coefficient_scale = index_work->coefficient_scale;
+    handle->clip_base = mpv_clip_0_255_base;
+
+    handle->sources.field_00 = handle->clip_base;
+    handle->sources.residual = handle->transform.blocks[0].samples;
+    handle->sources.prediction0 = handle->field_D00;
+    handle->sources.prediction1 = handle->sources.prediction0 + 0x180;
+    handle->dct_output_blocks[0] = &handle->transform.blocks[2];
+    handle->dct_output_blocks[1] = &handle->transform.blocks[3];
+    handle->dct_output_blocks[2] = &handle->transform.blocks[4];
+    handle->dct_output_blocks[3] = &handle->transform.blocks[5];
+    handle->dct_output_blocks[4] = &handle->transform.blocks[0];
+    handle->dct_output_blocks[5] = &handle->transform.blocks[1];
+    handle->field_2E4 = 0;
+    handle->field_18C = 0;
+
+    UTY_MemcpyDword((unsigned int*)handle->condition_state.conditions,
+                    (unsigned int*)mpvlib_libwork.conditions,
+                    sizeof(handle->condition_state.conditions) / sizeof(unsigned int));
+    MPVERR_InitErrInf(&handle->error_info);
+    MPVCMC_InitObj(handle);
+    dct_params = &handle->dct_state;
+    DCT_FsriInitPa(dct_params);
+    dct_params->workspace = (float*)handle->field_D00;
+    dct_params->coefficients = &handle->transform.coefficients[0][0];
+    dct_params->output_blocks = handle->dct_output_blocks;
+    mpvlib_InitPicAtr(&handle->condition_state.picture);
+
+    handle->field_1300 = 0;
+    handle->field_1304 = 0;
+    handle->y_dc_size = mpvvlc_y_dcsiz;
+    handle->chroma_dc_size = mpvvlc_c_dcsiz;
+    handle->m2v_mode = 0;
+    handle->stc_code_0 = 0;
+    handle->stc_code_1 = 0;
+    handle->stc_code_2 = 0;
+    handle->field_1314 = 0;
+    handle->decode_intra_block = MPVABDEC_IntraBlock;
+    handle->decode_nonintra_block = MPVABDEC_NintraBlock;
+    handle->field_1324 = handle->condition_state.conditions[7];
+
+    for (index = 0; index < 4; index++) {
+        MPV_SetUsrSj(handle, index, 0, 0, 0);
+    }
+    MPV_SetPicUsrBuf(handle, 0, 0);
+    handle->state = 2;
+    return handle;
+}
+
+void MPV_GetDctCnt(MPVContext* handle, int* decoded, int* skipped)
+{
+    *decoded = handle->dct_state.decoded;
+    *skipped = handle->dct_state.skipped;
+}
+
+int MPV_Destroy(MPVContext* mpv)
+{
+    register MPVContext* handle = mpv;
+    register int i;
+    if (mpvlib_CheckHandle(handle) != 0) {
+        return MPVERR_SetCode(0, 0xFF030201);
+    }
+
+    MPVM2V_Destroy(handle);
+    if ((mpvlib_libwork.flags & 0x10000000) != 0) {
+        for (i = 0; i < sizeof(*handle); i += 0x20) {
+            asm { SEQ_MPV_Destroy_DcbiLine(handle, i) }
+        }
+    }
+    handle->state = 1;
+    return 0;
+}
+
+void MPV_MbCbFn(void)
+{
+}
+
+int MPV_SetCond(MPVContext* handle, int index, int value)
+{
+    MPVContext* current;
+    int* conditions;
+    int remaining;
+
+    if (index == 8 && value == 0) {
+        value = (int)MPV_MbCbFn;
+    }
+
+    if (handle == 0) {
+        current = mpvlib_libwork.handles;
+        remaining = mpvlib_libwork.handle_count;
+        while (remaining-- > 0) {
+            if (current->state == 2) {
+                current->condition_state.conditions[index] = value;
+            }
+            current++;
+        }
+        conditions = mpvlib_libwork.conditions;
+    } else {
+        if (mpvlib_CheckHandle(handle) != 0) {
+            return MPVERR_SetCode(0, 0xFF030202);
+        }
+        conditions = handle->condition_state.conditions;
+    }
+
+    conditions[index] = value;
+    MPVM2V_SetCond(handle, index, value);
+    return 0;
+}
+
+int MPV_GetCond(MPVContext* handle, int index, int* value)
+{
+    int* conditions;
+
+    if (handle == 0) {
+        conditions = mpvlib_libwork.conditions;
+    } else {
+        if (mpvlib_CheckHandle(handle) != 0) {
+            return MPVERR_SetCode(0, 0xFF030210);
+        }
+        conditions = handle->condition_state.conditions;
+    }
+
+    *value = conditions[index];
+    return 0;
+}
+
+int MPVLIB_CheckHn(MPVContext* handle)
+{
+    int state;
+
+    mpvlib_mpvobj = handle;
+    if (handle == 0) {
+        return -1;
+    }
+
+    state = handle->state;
+    return ((state - 2) | (2 - state)) >> 31;
+}

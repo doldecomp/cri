@@ -1,0 +1,78 @@
+#include "dolphin/types.h"
+#include "sofdec/uty_mem.h"
+#include "runtime/cstring.h"
+#include "sofdec/dct_fsri.h"
+#include "sofdec/mpv_mc.h"
+
+static const s16 mpvbdec_bitmsk[16] = {
+    -1, 0x7fff, 0x3fff, 0x1fff, 0x0fff, 0x07ff, 0x03ff, 0x01ff,
+    0x00ff, 0x007f, 0x003f, 0x001f, 0x000f, 0x0007, 0x0003, 0x0001,
+};
+
+static const s8 zigzag2seq[64] = {
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+    12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+};
+
+static const u8 org_iqm[64] = {
+    8, 16, 19, 22, 26, 27, 29, 34, 16, 16, 22, 24, 27, 29, 34, 37,
+    19, 22, 26, 27, 29, 34, 34, 38, 22, 22, 26, 27, 29, 34, 37, 40,
+    22, 26, 27, 29, 32, 35, 40, 48, 26, 27, 29, 32, 35, 40, 48, 58,
+    26, 27, 29, 34, 38, 46, 56, 69, 27, 29, 35, 38, 46, 56, 69, 83,
+};
+
+static const u8 group_tbl[32] = {
+    5, 4, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
+
+void MPVBDEC_Init(MPVIndexWork* context)
+{
+    s8 linear[64];
+    s8 scan[64];
+    s8* output_scan;
+    s16* output_masks;
+    s32 i;
+
+    for (i = 0; i < 64; i++) {
+        linear[i] = i;
+    }
+    DCT_FsriInitScanTbl(linear, scan);
+
+    for (i = 0; i < 64; i++) {
+        mpvbdec_zigzag[i] = scan[zigzag2seq[i]];
+        mpvbdec_dfl_iqm[scan[i]] = org_iqm[i];
+    }
+
+    output_scan = context->scan;
+    if (output_scan != 0) {
+        UTY_MemcpyDword((unsigned int*)output_scan,
+                        (unsigned int*)mpvbdec_zigzag,
+                        sizeof(mpvbdec_zigzag) / sizeof(unsigned int));
+    }
+    output_masks = context->dc_sign_masks;
+    if (output_masks != 0) {
+        UTY_MemcpyDword((unsigned int*)output_masks,
+                        (unsigned int*)mpvbdec_bitmsk,
+                        sizeof(mpvbdec_bitmsk) / sizeof(unsigned int));
+    }
+    memcpy(context->vlc_group, group_tbl, sizeof(group_tbl));
+
+    context->vlc_desc[0].table = mpvvlc_run_level_4 - 8;
+    context->vlc_desc[0].code_length = 0x15;
+    context->vlc_desc[1].table = mpvvlc_run_level_2 - 16;
+    context->vlc_desc[1].code_length = 0x13;
+    context->vlc_desc[2].table = mpvvlc_run_level_1 - 16;
+    context->vlc_desc[2].code_length = 0x12;
+    context->vlc_desc[3].table = mpvvlc_run_level_0a - 16;
+    context->vlc_desc[3].code_length = 0x11;
+    context->vlc_desc[4].table = mpvvlc_run_level_0b - 16;
+    context->vlc_desc[4].code_length = 0x10;
+    context->vlc_desc[5].table = mpvvlc_run_level_0c - 16;
+    context->vlc_desc[5].code_length = 0x0f;
+}
+
+u8 mpvbdec_zigzag[64];
+u8 mpvbdec_dfl_iqm[64];

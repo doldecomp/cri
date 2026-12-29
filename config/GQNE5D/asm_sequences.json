@@ -1,0 +1,487 @@
+{
+  "version": "GQNE5D",
+  "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/uty/uty_ppc.s",
+  "output": "runtime/asm_sequences.inc",
+  "functions": [
+    {
+      "name": "UTY_PopGqr",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/uty/uty_ppc.s",
+      "address": "0x802B91D8",
+      "size": "0x34"
+    },
+    {
+      "name": "UTY_PushGqr",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/uty/uty_ppc.s",
+      "address": "0x802B920C",
+      "size": "0x34"
+    },
+    {
+      "name": "mpvumc_OutputIntra6blk",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_umc.s",
+      "address": "0x802965E4",
+      "size": "0x17C"
+    },
+    {
+      "name": "mpvumc_OneMakeMb",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_umc.s",
+      "address": "0x80295F88",
+      "size": "0x27C"
+    },
+    {
+      "name": "mpvumc_BiMakeMb",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_umc.s",
+      "address": "0x80295B90",
+      "size": "0x3F8",
+      "symbols": {
+        "const_mem$89": "const_mem"
+      }
+    },
+    {
+      "name": "MPVUMC_SetGqr",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_umc.s",
+      "address": "0x8029680C",
+      "size": "0x28"
+    },
+    {
+      "name": "cnvDynamicYcc420plnToArgb8888_Body",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/cft/srcgc/cftyp422_ppc.s",
+      "function": "cnvDynamicYcc420plnToArgb8888",
+      "address": "0x802C0B74",
+      "size": "0x4D4",
+      "text": true,
+      "stack": {
+        "name": "slot",
+        "offset": "0x8",
+        "size": "0x20"
+      }
+    },
+    {
+      "name": "cnvStaticYcc420plnToArgb8888_Body",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/cft/srcgc/cftyp422_ppc.s",
+      "function": "cnvStaticYcc420plnToArgb8888",
+      "address": "0x802C1124",
+      "size": "0x444",
+      "text": true,
+      "stack": {
+        "name": "slot",
+        "offset": "0x8",
+        "size": "0x20"
+      },
+      "symbols": {
+        "@494": "cft_version_string+0x50"
+      }
+    },
+    {
+      "name": "UTY_IsTmrVoid_ReadTimeBase",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/uty/uty_tmr.s",
+      "function": "UTY_IsTmrVoid",
+      "address": "0x802B90C0",
+      "size": "0x14",
+      "operands": {
+        "hi": "r3",
+        "tmp": "r0"
+      },
+      "text": true
+    },
+    {
+      "name": "UTY_GetTmr_ReadTimeBase",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/uty/uty_tmr.s",
+      "function": "UTY_GetTmr",
+      "address": "0x802B9128",
+      "size": "0x14",
+      "operands": {
+        "hi": "r3",
+        "lo": "r4",
+        "hi2": "r0"
+      },
+      "text": true
+    },
+    {
+      "name": "MPV_Destroy_DcbiLine",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_lib.s",
+      "function": "MPV_Destroy",
+      "address": "0x80290E78",
+      "size": "0x4",
+      "operands": {
+        "p": "r31",
+        "i": "r3"
+      }
+    },
+    {
+      "name": "MPV_Finish_DcbiLine",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_lib.s",
+      "function": "MPV_Finish",
+      "address": "0x80291228",
+      "size": "0x4",
+      "operands": {
+        "p": "r4",
+        "i": "r3"
+      }
+    },
+    {
+      "name": "MPV_Create_DcbiDcbzLine",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_lib.s",
+      "function": "MPV_Create",
+      "address": "0x80291178",
+      "size": "0x8",
+      "operands": {
+        "p": "r4",
+        "i": "r3"
+      }
+    },
+    {
+      "name": "MPV_Init_DcbiDcbzLine",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_lib.s",
+      "function": "MPV_Init",
+      "address": "0x802914CC",
+      "size": "0x8",
+      "operands": {
+        "p": "r29",
+        "i": "r4"
+      }
+    },
+    {
+      "name": "DCT_FsriSetGqr_Block",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/dct/dct_fsri.s",
+      "function": "DCT_FsriSetGqr",
+      "address": "0x80289FD0",
+      "size": "0xC"
+    },
+    {
+      "name": "MPVMC08_OneRef1p_TuneC_Dcbt",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_mc.s",
+      "function": "MPVMC08_OneRef1p_TuneC",
+      "address": "0x80291EF0",
+      "size": "0x4",
+      "operands": {
+        "s": "r5"
+      }
+    },
+    {
+      "name": "MPVMC08_OneRef1p_TuneC_Copy0",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_mc.s",
+      "function": "MPVMC08_OneRef1p_TuneC",
+      "address": "0x80291F18",
+      "size": "0x4C",
+      "operands": {
+        "st": "r0",
+        "s": "r5"
+      }
+    },
+    {
+      "name": "MPVMC08_OneRef1p_TuneC_Copy4",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_mc.s",
+      "function": "MPVMC08_OneRef1p_TuneC",
+      "address": "0x80291F68",
+      "size": "0x8C",
+      "operands": {
+        "st": "r0",
+        "p": "r4",
+        "s": "r5"
+      },
+      "rebind": {
+        "w": {
+          "register": "r5",
+          "at": "0x80291F7C"
+        }
+      }
+    },
+    {
+      "name": "MPVMC08_OneRef1p_TuneC_Copy2",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_mc.s",
+      "function": "MPVMC08_OneRef1p_TuneC",
+      "address": "0x80291FF8",
+      "size": "0xC0",
+      "text": true,
+      "operands": {
+        "st": "r4",
+        "s": "r5",
+        "t0": "r0"
+      }
+    },
+    {
+      "name": "MPVMC08_OneRef1p_TuneC_Copy1",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_mc.s",
+      "function": "MPVMC08_OneRef1p_TuneC",
+      "address": "0x802920BC",
+      "size": "0x12C",
+      "operands": {
+        "st": "r0",
+        "s": "r5",
+        "d": "r4"
+      }
+    },
+    {
+      "name": "MPVMC08_OneRef1p_TuneC_Copy3",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_mc.s",
+      "function": "MPVMC08_OneRef1p_TuneC",
+      "address": "0x802921EC",
+      "size": "0x14C",
+      "operands": {
+        "st": "r0",
+        "s": "r5",
+        "d": "r4"
+      }
+    },
+    {
+      "name": "DCT_FsriTransCore_LoadConsts",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/dct/dct_fsri.s",
+      "function": "DCT_FsriTransCore",
+      "address": "0x80289B34",
+      "size": "0x18",
+      "operands": {
+        "p": "r7",
+        "c1": "f1",
+        "c2": "f2",
+        "c3": "f3",
+        "c4": "f4",
+        "c5": "f5",
+        "c6": "f6"
+      }
+    },
+    {
+      "name": "DCT_FsriTransCore_Idct",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/dct/dct_fsri.s",
+      "function": "DCT_FsriTransCore",
+      "address": "0x80289C4C",
+      "size": "0x224",
+      "text": true,
+      "operands": {
+        "src": "r5",
+        "blk": "r6",
+        "dst": "r31",
+        "work": "r8",
+        "cnt": "r0",
+        "o": "r9",
+        "x0": "f0",
+        "x7": "f7",
+        "x8": "f8",
+        "x9": "f9",
+        "x10": "f10",
+        "x11": "f11",
+        "x12": "f12",
+        "x13": "f13",
+        "x31": "f31",
+        "c1": "f1",
+        "c2": "f2",
+        "c3": "f3",
+        "c4": "f4",
+        "c5": "f5",
+        "c6": "f6"
+      }
+    },
+    {
+      "name": "CFT_Ycc420plnToY84C44_DcbzY",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/cft/srcgc/cftyp422_ppc.s",
+      "function": "CFT_Ycc420plnToY84C44",
+      "address": "0x802C0848",
+      "size": "0x4",
+      "operands": {
+        "d": "r26",
+        "ofs": "r0"
+      }
+    },
+    {
+      "name": "CFT_Ycc420plnToY84C44_DcbtY",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/cft/srcgc/cftyp422_ppc.s",
+      "function": "CFT_Ycc420plnToY84C44",
+      "address": "0x802C085C",
+      "size": "0x4",
+      "operands": {
+        "y0": "r27",
+        "ofs": "r0"
+      }
+    },
+    {
+      "name": "CFT_Ycc420plnToY84C44_StoreY0",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/cft/srcgc/cftyp422_ppc.s",
+      "function": "CFT_Ycc420plnToY84C44",
+      "address": "0x802C0860",
+      "size": "0x4",
+      "operands": {
+        "w0": "f0",
+        "d": "r26"
+      }
+    },
+    {
+      "name": "CFT_Ycc420plnToY84C44_StoreY1",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/cft/srcgc/cftyp422_ppc.s",
+      "function": "CFT_Ycc420plnToY84C44",
+      "address": "0x802C0864",
+      "size": "0x4",
+      "operands": {
+        "w1": "f1",
+        "d": "r26"
+      }
+    },
+    {
+      "name": "CFT_Ycc420plnToY84C44_StoreY2",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/cft/srcgc/cftyp422_ppc.s",
+      "function": "CFT_Ycc420plnToY84C44",
+      "address": "0x802C0868",
+      "size": "0x4",
+      "operands": {
+        "w2": "f2",
+        "d": "r26"
+      }
+    },
+    {
+      "name": "CFT_Ycc420plnToY84C44_StoreY3",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/cft/srcgc/cftyp422_ppc.s",
+      "function": "CFT_Ycc420plnToY84C44",
+      "address": "0x802C086C",
+      "size": "0x4",
+      "operands": {
+        "w3": "f3",
+        "d": "r26"
+      }
+    },
+    {
+      "name": "CFT_Ycc420plnToY84C44_DcbzC",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/cft/srcgc/cftyp422_ppc.s",
+      "function": "CFT_Ycc420plnToY84C44",
+      "address": "0x802C09F0",
+      "size": "0x4",
+      "operands": {
+        "c": "r5",
+        "ofs": "r0"
+      }
+    },
+    {
+      "name": "MPVMC08_OneRefH2_TuneC",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_mc.s",
+      "address": "0x802917D0",
+      "size": "0x3EC"
+    },
+    {
+      "name": "SFH_AnlyElemSmpHz",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/sfh/sfh_main.s",
+      "address": "0x802B7664",
+      "size": "0x15C"
+    },
+    {
+      "name": "SFH_AnlyMaxFrmNum",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/sfh/sfh_main.s",
+      "address": "0x802B7BBC",
+      "size": "0x9C"
+    },
+    {
+      "name": "SFH_AnlyMaxPlyLenVid",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/sfh/sfh_main.s",
+      "address": "0x802B7C58",
+      "size": "0x9C"
+    },
+    {
+      "name": "SFH_AnlyMaxPlyLenAud",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/sfh/sfh_main.s",
+      "address": "0x802B7CF4",
+      "size": "0x9C"
+    },
+    {
+      "name": "SFH_AnlyByteRate",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/sfh/sfh_main.s",
+      "address": "0x802B7D90",
+      "size": "0xB0"
+    },
+    {
+      "name": "SFH_AnlyPackSiz",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/sfh/sfh_main.s",
+      "address": "0x802B8070",
+      "size": "0x9C"
+    },
+    {
+      "name": "SFH_AnlyHdrSiz",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/sfh/sfh_main.s",
+      "address": "0x802B8238",
+      "size": "0x9C"
+    },
+    {
+      "name": "ADX_DecodeSte4AsSte",
+      "assembly": "libadxgca/crimw/dev/adx/src/adxt/adx_dcd5.s",
+      "address": "0x802D0578",
+      "size": "0x260"
+    },
+    {
+      "name": "ADX_DecodeSte4AsMono",
+      "assembly": "libadxgca/crimw/dev/adx/src/adxt/adx_dcd5.s",
+      "address": "0x802D07D8",
+      "size": "0x2F0"
+    },
+    {
+      "name": "adxsjd_decexec_start",
+      "assembly": "libadxgca/crimw/dev/adx/src/adxt/adx_sjd.s",
+      "address": "0x802C35A4",
+      "size": "0x318"
+    },
+    {
+      "name": "adxt_nlp_trap_entry",
+      "assembly": "libadxgca/crimw/dev/adx/src/adxt/adx_tsvr.s",
+      "address": "0x802CEE40",
+      "size": "0x2EC"
+    },
+    {
+      "name": "sfadxt_ExcludeHdr",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/sfd/sfd_adxt.s",
+      "address": "0x802A4E64",
+      "size": "0x174"
+    },
+    {
+      "name": "SFHDS_SetHdr",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/sfd/sfd_hds.s",
+      "address": "0x802A80E0",
+      "size": "0x118"
+    },
+    {
+      "name": "RNARES_Init",
+      "assembly": "libadxgca/crimw/dev/adx/src/axrna/rna_res.s",
+      "address": "0x802D93C8",
+      "size": "0x178"
+    },
+    {
+      "name": "SFXA_Create",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfx/sfx_alp.s",
+      "address": "0x802877B0",
+      "size": "0x90"
+    },
+    {
+      "name": "CFT_Ycc420plnToArgb8888Init",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/cft/srcgc/cftyp422_ppc.s",
+      "address": "0x802C15FC",
+      "size": "0x10C",
+      "symbols": {
+        "@241": "cft_version_string"
+      }
+    },
+    {
+      "name": "mwsffrm_AnalySofdecHeader",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/mwply/mwsfdfrm.s",
+      "address": "0x802B9240",
+      "size": "0x1D8",
+      "jump_tables": {
+        "@612": "mwsffrm_AnalySofdecHeader_jumptable"
+      }
+    },
+    {
+      "name": "MPV_Init_MfHid2",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_lib.s",
+      "function": "MPV_Init",
+      "address": "0x80291448",
+      "size": "0x4",
+      "text": true
+    },
+    {
+      "name": "MPV_Init_StHid2",
+      "assembly": "libmwsfdg/crimw/dev/sofdec/src/sfdcore/mpv/mpv_lib.s",
+      "function": "MPV_Init",
+      "address": "0x80291450",
+      "size": "0x4",
+      "text": true,
+      "stack": {
+        "name": "hid2",
+        "offset": "0x8",
+        "size": "0x4",
+        "scalar": true
+      }
+    }
+  ]
+}

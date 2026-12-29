@@ -1,0 +1,648 @@
+#include "sofdec/sfd_transport.h"
+
+long long SFBUF_UpdateFlowCnt(long long count, unsigned int position)
+{
+    long long wraps;
+    long long high;
+
+    if (position < (unsigned int)count) {
+        wraps = 1;
+    } else {
+        wraps = 0;
+    }
+    high = count >> 32;
+    high += wraps;
+    high <<= 32;
+    high |= position;
+    return high;
+}
+
+static int sfbuf_IsSjMem(SJ* sj)
+{
+    unsigned char buffer[8];
+    SJ* probe = SJMEM_Create(buffer, sizeof(buffer));
+    const void* uuid = SJ_GetUuid(probe);
+    int result = SJ_GetUuid(sj) == uuid;
+
+    SJ_Destroy(probe);
+    return result;
+}
+
+static int sfbuf_IsSjRbf(SJ* sj)
+{
+    unsigned char buffer[8];
+    SJ* probe = SJRBF_Create(buffer, sizeof(buffer), 0);
+    const void* uuid = SJ_GetUuid(probe);
+    int result = SJ_GetUuid(sj) == uuid;
+
+    SJ_Destroy(probe);
+    return result;
+}
+
+void SFBUF_GetFlowCnt(SJ* sj, int* write_count, int* read_count)
+{
+    if (sfbuf_IsSjRbf(sj)) {
+        *write_count = SJRBF_GetFlowCnt(sj, 1, 1);
+        *read_count = SJRBF_GetFlowCnt(sj, 0, 1);
+        return;
+    }
+    if (sfbuf_IsSjMem(sj)) {
+        *write_count = SJMEM_GetBufSize(sj);
+        *read_count = *write_count - SJ_GetNumData(sj, 1);
+        return;
+    }
+    *write_count = 0;
+    *read_count = 0;
+}
+
+static void sfbuf_RingGetChunks(SJ* sj, int channel, SJCK* first,
+                                SJCK* second)
+{
+    int size;
+
+    size = SJ_GetNumData(sj, channel);
+    SJ_GetChunk(sj, channel, 0x7FFFFFFF, first);
+    if (first->len < size) {
+        SJ_GetChunk(sj, channel, 0x7FFFFFFF, second);
+        SJ_UngetChunk(sj, channel, second);
+    } else {
+        second->data = 0;
+        second->len = 0;
+    }
+    SJ_UngetChunk(sj, channel, first);
+}
+
+static int sfbuf_RingGetDataSizeHn(SfdBufferState* buffer)
+{
+    SJ* sj;
+    SJCK first;
+    SJCK second;
+    int second_size;
+    int first_size;
+
+    first_size = 0;
+    second_size = 0;
+    sj = buffer->work.ring.supply.stream_joint;
+    if (buffer->active != 0 && sj != 0) {
+        sfbuf_RingGetChunks(sj, 1, &first, &second);
+        first_size = first.len;
+        second_size = second.len;
+    }
+    return first_size + second_size;
+}
+
+int SFBUF_RingGetDataSiz(SfdHandle* handle, int buffer_index)
+{
+    return sfbuf_RingGetDataSizeHn(&handle->buffers[buffer_index]);
+}
+
+int SFBUF_GetTermFlg(SfdHandle* handle, int buffer_index)
+{
+    return handle->buffers[buffer_index].terminated;
+}
+
+void SFBUF_SetTermFlg(SfdHandle* handle, int buffer_index, int terminated)
+{
+    handle->buffers[buffer_index].terminated = terminated;
+}
+
+int SFBUF_GetPrepFlg(SfdHandle* handle, int buffer_index)
+{
+    return handle->buffers[buffer_index].prepared;
+}
+
+void SFBUF_SetPrepFlg(SfdHandle* handle, int buffer_index, int prepared)
+{
+    handle->buffers[buffer_index].prepared = prepared;
+}
+
+int SFBUF_VfrmAddRead(SfdHandle* handle, int buffer_index,
+                      SfdTransportValue amount)
+{
+    int result = 0;
+    SfdBufferHn* hn = SFBUF_GET_HN(handle, buffer_index);
+
+    if (hn->buffer.active == 0) {
+        result = SFTRN_CallTrtTrif(handle, hn->buffer.input_transport, 12,
+                                  amount, 0);
+    }
+    handle->change_flag = 1;
+    return result;
+}
+
+int SFBUF_VfrmGetRead(SfdHandle* handle, int buffer_index, void** output)
+{
+    SfdBufferHn* hn = SFBUF_GET_HN(handle, buffer_index);
+    if (hn->buffer.active == 0) {
+        return SFTRN_CallTrtTrif(handle, hn->buffer.input_transport, 11,
+                                (SfdTransportValue)output, 0);
+    }
+    return 0;
+}
+
+void SFBUF_AddRtotSj(SfdHandle* handle, int buffer_index, int amount)
+{
+    SfdBufferHn* hn = SFBUF_GET_HN(handle, buffer_index);
+
+    if (hn->buffer.work.ring.read_total >= 0) {
+        hn->buffer.work.ring.read_total += amount;
+    }
+}
+
+int SFBUF_RingGetSj(SfdHandle* handle, int buffer_index, SJ** output)
+{
+    *output = 0;
+    if (handle->buffers[buffer_index].active == 0) {
+        return SFLIB_SetErr(handle, 0xFF000401);
+    }
+    *output = handle->buffers[buffer_index].work.ring.supply.stream_joint;
+    return 0;
+}
+
+int SFBUF_GetWTot(SfdHandle* handle, int buffer_index)
+{
+    SfdBufferHn* hn = SFBUF_GET_HN(handle, buffer_index);
+    int token;
+    int write_total;
+    int read_total;
+
+    SFLIB_LockCs(&token);
+    write_total = hn->buffer.work.ring.write_total;
+    read_total = hn->buffer.work.ring.read_total;
+    if (write_total == 0 && read_total != 0) {
+        write_total = read_total +
+            SJ_GetNumData(hn->buffer.work.ring.supply.stream_joint, 1);
+    }
+    if (write_total < 0) {
+        write_total = 0x7FFFFFFF;
+    }
+    SFLIB_UnlockCs(&token);
+    return write_total;
+}
+
+int SFBUF_GetRTot(SfdHandle* handle, int buffer_index)
+{
+    return handle->buffers[buffer_index].work.ring.read_total;
+}
+
+int SFBUF_GetRingBufSiz(SfdHandle* handle, int buffer_index)
+{
+    return handle->buffers[buffer_index].work.ring.supply.buffer_size;
+}
+
+void SFBUF_RingSetDlm(SfdHandle* handle, int buffer_index,
+                      unsigned char* position, unsigned char* end_position)
+{
+    SfdBufferHn* hn = SFBUF_GET_HN(handle, buffer_index);
+    int token;
+
+    SFLIB_LockCs(&token);
+    hn->buffer.work.ring.delimiter_position = position;
+    hn->buffer.work.ring.delimiter_end = end_position;
+    SFLIB_UnlockCs(&token);
+}
+
+void SFBUF_RingGetDlm(SfdHandle* handle, int buffer_index,
+                      unsigned char** position, unsigned char** end_position)
+{
+    SfdBufferHn* hn = SFBUF_GET_HN(handle, buffer_index);
+    int token;
+
+    SFLIB_LockCs(&token);
+    *position = hn->buffer.work.ring.delimiter_position;
+    *end_position = hn->buffer.work.ring.delimiter_end;
+    SFLIB_UnlockCs(&token);
+}
+
+static inline int sfbuf_RingAddReadSub(SfdHandle* handle, int buffer_index,
+                                       int amount)
+{
+    SJCK first;
+    SJCK wrap;
+    int result = 0;
+    int needed;
+    SJCK remainder;
+    SJCK chunk;
+    SJ* source;
+    SJ* sj;
+    SfdBufferRingWork* ring;
+    SfdBufferState* buffer;
+    SfdBufferHn* hn;
+
+    hn = SFBUF_GET_HN(handle, buffer_index);
+    buffer = &hn->buffer;
+    ring = &buffer->work.ring;
+    sj = hn->buffer.work.ring.supply.stream_joint;
+    if (amount == 0) {
+        result = 0;
+    } else if (buffer->active == 0 || sj == 0) {
+        result = 0;
+    } else {
+        SJ_GetChunk(sj, 1, amount, &chunk);
+        SJ_PutChunk(sj, 0, &chunk);
+        if (chunk.len < amount) {
+            needed = amount - chunk.len;
+            SJ_GetChunk(sj, 1, needed, &remainder);
+            SJ_PutChunk(sj, 0, &remainder);
+            if (remainder.len < needed) {
+                result = SFLIB_SetErr(handle, 0xFF00040B);
+            }
+        }
+        if (buffer_index == 1) {
+            source = ring->supply.stream_joint;
+            sfbuf_RingGetChunks(source, 1, &first, &wrap);
+            if ((ring->delimiter_position < first.data ||
+                 ring->delimiter_position >= first.data + first.len) &&
+                (ring->delimiter_position < wrap.data ||
+                 ring->delimiter_position >= wrap.data + wrap.len)) {
+                ring->delimiter_position = 0;
+                ring->delimiter_end = 0;
+            }
+        }
+        if (ring->read_total >= 0) {
+            ring->read_total += amount;
+        }
+        handle->change_flag = 1;
+    }
+    return result;
+}
+
+int SFBUF_RingAddRead(SfdHandle* handle, int buffer_index, int amount)
+{
+    return sfbuf_RingAddReadSub(handle, buffer_index, amount);
+}
+
+static inline int sfbuf_RingAddWriteSub(SfdHandle* handle, int buffer_index,
+                                        int amount)
+{
+    int needed;
+    int result = 0;
+    SJCK remainder;
+    SJCK chunk;
+    SfdBufferRingWork* ring;
+    SJ* sj;
+    SfdBufferState* buffer;
+    SfdBufferHn* hn;
+
+    hn = SFBUF_GET_HN(handle, buffer_index);
+    buffer = &hn->buffer;
+    ring = &buffer->work.ring;
+    sj = hn->buffer.work.ring.supply.stream_joint;
+    if (amount == 0) {
+        result = 0;
+    } else if (buffer->active == 0 || sj == 0) {
+        result = 0;
+    } else {
+        SJ_GetChunk(sj, 0, amount, &chunk);
+        SJ_PutChunk(sj, 1, &chunk);
+        if (chunk.len < amount) {
+            needed = amount - chunk.len;
+            SJ_GetChunk(sj, 0, needed, &remainder);
+            SJ_PutChunk(sj, 1, &remainder);
+            if (remainder.len < needed) {
+                result = SFLIB_SetErr(handle, 0xFF00040B);
+            }
+        }
+        if (ring->write_total >= 0) {
+            ring->write_total += amount;
+        }
+        handle->change_flag = 1;
+    }
+    return result;
+}
+
+int SFBUF_RingAddWrite(SfdHandle* handle, int buffer_index, int amount,
+                       int value)
+{
+    return sfbuf_RingAddWriteSub(handle, buffer_index, amount);
+}
+
+int SFBUF_RingGetRead(SfdHandle* handle, int buffer_index,
+                      SfdBufferTransfer* transfer)
+{
+    SfdBufferHn* hn;
+    SJ* sj;
+    SJCK second;
+    SJCK first;
+
+    transfer->chunks[0].data = 0;
+    transfer->chunks[0].len = 0;
+    transfer->chunks[1].data = 0;
+    transfer->chunks[1].len = 0;
+    transfer->reserved[0] = 0;
+    transfer->reserved[1] = 0;
+    transfer->reserved[2] = 0;
+    hn = SFBUF_GET_HN(handle, buffer_index);
+    sj = hn->buffer.work.ring.supply.stream_joint;
+    if (hn->buffer.active == 0 || sj == 0) {
+        return 0;
+    }
+    sfbuf_RingGetChunks(sj, 1, &first, &second);
+    transfer->chunks[0].data = first.data;
+    transfer->chunks[0].len = first.len;
+    transfer->chunks[1].data = second.data;
+    transfer->chunks[1].len = second.len;
+    return 0;
+}
+
+int SFBUF_RingGetWrite(SfdHandle* handle, int buffer_index,
+                       SfdBufferTransfer* transfer)
+{
+    SfdBufferHn* hn;
+    SJ* sj;
+    SJCK second;
+    SJCK first;
+
+    transfer->chunks[0].data = 0;
+    transfer->chunks[0].len = 0;
+    transfer->chunks[1].data = 0;
+    transfer->chunks[1].len = 0;
+    transfer->reserved[0] = 0;
+    transfer->reserved[1] = 0;
+    transfer->reserved[2] = 0;
+    hn = SFBUF_GET_HN(handle, buffer_index);
+    sj = hn->buffer.work.ring.supply.stream_joint;
+    if (hn->buffer.active == 0 || sj == 0) {
+        return 0;
+    }
+    sfbuf_RingGetChunks(sj, 0, &first, &second);
+    transfer->chunks[0].data = first.data;
+    transfer->chunks[0].len = first.len;
+    transfer->chunks[1].data = second.data;
+    transfer->chunks[1].len = second.len;
+    return 0;
+}
+
+void SFBUF_GetUoch(SfdHandle* handle, int buffer_index, int channel,
+                   SfdBufferChannel* output)
+{
+    *output = handle->buffers[buffer_index].work.user_channels[channel];
+}
+
+void SFBUF_SetUoch(SfdHandle* handle, int buffer_index, int channel,
+                   SfdBufferChannel* input)
+{
+    handle->buffers[buffer_index].work.user_channels[channel] = *input;
+}
+
+static void sfbuf_SetSupSj(SfdBufferState* buffer, SfdBufferRingWork* ring,
+                           SfdBufferSupply* supply, int active)
+{
+    int token;
+
+    SFLIB_LockCs(&token);
+    buffer->active = active;
+    ring->supply = *supply;
+    ring->delimiter_position = 0;
+    ring->delimiter_end = 0;
+    ring->write_total = 0;
+    ring->read_total = 0;
+    SFPTS_InitPtsQue(&ring->pts_queue);
+    SFLIB_UnlockCs(&token);
+}
+
+static int sfbuf_ChkSupSj(SfdBufferSupply* supply)
+{
+    if (supply->stream_joint == 0) {
+        return -1;
+    }
+    if (supply->kind == 0) {
+        if (supply->buffer == 0) {
+            return -1;
+        }
+        if (supply->buffer_size <= 0) {
+            return -1;
+        }
+        if (supply->field_14 > 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+int SFBUF_SetSupplySj(SfdHandle* handle, SfdBufferSupply* supply)
+{
+    int buffer_index;
+    SfdBufferRingWork* ring;
+    SfdBufferState* buffer;
+    SfdBufferHn* hn;
+
+    if (sfbuf_ChkSupSj(supply) != 0) {
+        return SFLIB_SetErr(handle, 0xFF000408);
+    }
+    if (SFTRN_IsSetup(handle, 1) != 0) {
+        buffer_index = 0;
+    } else if (SFTRN_IsSetup(handle, 2) != 0) {
+        buffer_index = 1;
+    } else if (SFTRN_IsSetup(handle, 3) != 0) {
+        buffer_index = 2;
+    } else {
+        buffer_index = 0;
+    }
+    hn = SFBUF_GET_HN(handle, buffer_index);
+    buffer = &hn->buffer;
+    ring = &buffer->work.ring;
+    if (hn->buffer.storage_mode != 4) {
+        return SFLIB_SetErr(handle, 0xFF000409);
+    }
+    sfbuf_SetSupSj(buffer, ring, supply, supply->stream_joint != 0);
+    return 0;
+}
+
+static void sfbuf_InitAringBuf(SfdBufferState* buffer, unsigned int* address,
+                               int* size)
+{
+    int index;
+    int active;
+
+    active = *size != 0;
+    buffer->storage_mode = 2;
+    buffer->active = active;
+    buffer->prepared = 0;
+    buffer->terminated = 0;
+    buffer->input_transport = 9;
+    buffer->output_transport = 9;
+    buffer->work.audio.buffer = (unsigned char*)*address;
+    buffer->work.audio.buffer_size = *size;
+    for (index = 0; index < 7; index++) {
+        buffer->work.audio.reserved[index] = 0;
+    }
+    buffer->work.audio.reserved_tail[0] = 0;
+    buffer->work.audio.reserved_tail[1] = 0;
+    buffer->work.audio.reserved_tail[2] = 0;
+}
+
+static void sfbuf_InitVfrmBuf(SfdHandle* handle, SfdBufferState* buffer,
+                              unsigned int* address, int* size)
+{
+    s32 index;
+    int active;
+
+    active = *size != 0;
+    buffer->storage_mode = 1;
+    buffer->active = active;
+    buffer->prepared = 0;
+    buffer->terminated = 0;
+    buffer->input_transport = 9;
+    buffer->output_transport = 9;
+    buffer->work.video.buffer = (unsigned char*)*address;
+    buffer->work.video.buffer_size = *size;
+    buffer->work.video.reserved_08 = 0;
+    buffer->work.video.reserved_0C = 0;
+    buffer->work.video.video_frames = handle->video_frames;
+    for (index = 0; index < 16; index++) {
+        buffer->work.video.video_frames[index].state = 0;
+    }
+}
+
+static void sfbuf_DestroySupply(SfdBufferSupply* supply)
+{
+    if (supply->stream_joint != 0) {
+        SJ_Destroy(supply->stream_joint);
+        supply->stream_joint = 0;
+    }
+}
+
+void SFBUF_DestroySj(SfdHandle* handle)
+{
+    SfdBufferState* buffer;
+    SfdBufferSupply* supply;
+
+    buffer = &handle->buffers[0];
+    supply = &buffer->work.ring.supply;
+    if (buffer->storage_mode == 5) {
+        sfbuf_DestroySupply(supply);
+    }
+    buffer = &handle->buffers[1];
+    supply = &buffer->work.ring.supply;
+    if (buffer->storage_mode == 5) {
+        sfbuf_DestroySupply(supply);
+    }
+    buffer = &handle->buffers[2];
+    supply = &buffer->work.ring.supply;
+    if (buffer->storage_mode == 5) {
+        sfbuf_DestroySupply(supply);
+    }
+}
+
+static int sfbuf_CreateStreamJoint(SfdBufferSupply* supply,
+                                   unsigned int address, int buffer_size,
+                                   int extra_size)
+{
+    if (buffer_size <= 0) {
+        return SFLIB_SetErr(0, 0xFF00040C);
+    }
+    supply->extra_size = extra_size;
+    supply->field_14 = 0;
+    supply->stream_joint = SJRBF_Create((unsigned char*)address, buffer_size,
+                                        extra_size);
+    if (supply->stream_joint == 0) {
+        return SFLIB_SetErr(0, 0xFF00040A);
+    }
+    return 0;
+}
+
+static int sfbuf_InitRingSj(SfdBufferState* buffer, unsigned int* address,
+                            int size, int extra_size)
+{
+    int active;
+    int storage_mode;
+    SfdBufferSupply supply;
+    int result;
+
+    if (size == 0) {
+        active = 0;
+        storage_mode = 4;
+    } else {
+        active = 1;
+        storage_mode = 5;
+        supply.kind = 0;
+        supply.buffer = (unsigned char*)*address;
+        supply.buffer_size = size - extra_size;
+        result = sfbuf_CreateStreamJoint(&supply, *address,
+                                         supply.buffer_size, extra_size);
+        if (result != 0) {
+            return result;
+        }
+        sfbuf_SetSupSj(buffer, &buffer->work.ring, &supply, 1);
+    }
+    buffer->storage_mode = storage_mode;
+    buffer->active = active;
+    buffer->prepared = 0;
+    buffer->terminated = 0;
+    buffer->input_transport = 9;
+    buffer->output_transport = 9;
+    return 0;
+}
+
+int SFBUF_InitHn(SfdHandle* handle, SfdBufferState* buffers,
+                 SfdBufferCreateConfig* create)
+{
+    unsigned int addresses[9];
+    int remainder;
+    int result;
+    int index;
+    unsigned int* cursor;
+    unsigned int current;
+
+    current = (unsigned int)create->memory;
+    cursor = addresses;
+    for (index = 0; index < 7; index++) {
+        *cursor++ = current;
+        current += create->buffer_sizes[index];
+    }
+    *cursor = current;
+
+    remainder = create->buffer_sizes[0] % create->ring_alignment;
+    result = sfbuf_InitRingSj(&buffers[0], &addresses[0],
+                            create->buffer_sizes[0], remainder);
+    if (result != 0) {
+        return result;
+    }
+
+    result = sfbuf_InitRingSj(&buffers[1], &addresses[1],
+                            create->buffer_sizes[1], 0x800);
+    if (result != 0) {
+        return result;
+    }
+
+    result = sfbuf_InitRingSj(&buffers[2], &addresses[2],
+                            create->buffer_sizes[2], 0);
+    if (result != 0) {
+        return result;
+    }
+
+    sfbuf_InitVfrmBuf(handle, &buffers[3], &addresses[3],
+                    &create->buffer_sizes[3]);
+
+    sfbuf_InitAringBuf(&buffers[4], &addresses[4],
+                    &create->buffer_sizes[4]);
+
+    sfbuf_InitVfrmBuf(handle, &buffers[5], &addresses[5],
+                    &create->buffer_sizes[5]);
+
+    sfbuf_InitAringBuf(&buffers[6], &addresses[6],
+                    &create->buffer_sizes[6]);
+
+    buffers[7].storage_mode = 3;
+    buffers[7].active = 1;
+    buffers[7].prepared = 0;
+    buffers[7].terminated = 0;
+    buffers[7].input_transport = 9;
+    buffers[7].output_transport = 9;
+    for (index = 0; index < 3; index++) {
+        buffers[7].work.user_channels[index].stream_joint = 0;
+        buffers[7].work.user_channels[index].handle_callback = 0;
+        buffers[7].work.user_channels[index].object_callback = 0;
+        buffers[7].work.user_channels[index].object = 0;
+    }
+    return 0;
+}
+
+void SFBUF_Finish(int* work)
+{
+}
+
+void SFBUF_Init(int* work)
+{
+}

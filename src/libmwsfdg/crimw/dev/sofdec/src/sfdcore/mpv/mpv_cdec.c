@@ -1,0 +1,106 @@
+#include "sofdec/mpv_mc.h"
+
+
+static inline void MPVCDEC_ClearCoefficients(f64** cursor)
+{
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+    *(*cursor)++ = 0.0;
+}
+
+s32 MPVCDEC_NintraBlocks(MPVContext* context)
+{
+    s32 pattern;
+    s32 index;
+    MPVCodingBlock* block;
+    DctFsriParams* params;
+
+    params = &context->dct_state;
+    block = &context->coding.block;
+    block->quantizer_scale = context->quantizer_scale;
+    block->quant_matrix = (const u8*)context->nonintra_quant_matrix;
+    context->coding.non_intra_mode = 1;
+    pattern = context->cbp_mask << 2;
+    params->coded_block_pattern = pattern;
+    for (index = 0; index < 6; index++) {
+        if (pattern < 0) {
+            block->coefficients = context->transform.coefficients[index];
+            params->block_nonzero[index] =
+                context->decode_nonintra_block(context, block);
+        }
+        pattern <<= 1;
+    }
+    DCT_FsriTransCbp(params);
+    return 0;
+}
+
+s32 MPVCDEC_IntraBlocks(MPVContext* context)
+{
+    MPVCodingBlock* block;
+    DctFsriParams* params;
+    f64* cursor = (f64*)&context->transform.coefficients[0][0];
+
+    MPVCDEC_ClearCoefficients(&cursor);
+    MPVCDEC_ClearCoefficients(&cursor);
+    MPVCDEC_ClearCoefficients(&cursor);
+    MPVCDEC_ClearCoefficients(&cursor);
+    MPVCDEC_ClearCoefficients(&cursor);
+    MPVCDEC_ClearCoefficients(&cursor);
+    block = &context->coding.block;
+    params = &context->dct_state;
+    block->quantizer_scale = context->quantizer_scale;
+    block->quant_matrix = (const u8*)context->intra_quant_matrix;
+    context->coding.non_intra_mode = 0;
+    block->dc_size_lut = context->y_dc_size;
+    block->dc_predictor = &context->dc_predictor_y;
+    block->coefficients = context->transform.coefficients[0];
+    params->block_nonzero[0] = context->decode_intra_block(context, block);
+    block->coefficients = context->transform.coefficients[1];
+    params->block_nonzero[1] = context->decode_intra_block(context, block);
+    block->coefficients = context->transform.coefficients[2];
+    params->block_nonzero[2] = context->decode_intra_block(context, block);
+    block->coefficients = context->transform.coefficients[3];
+    params->block_nonzero[3] = context->decode_intra_block(context, block);
+    block->dc_size_lut = context->chroma_dc_size;
+    block->dc_predictor = &context->dc_predictor_cb;
+    block->coefficients = context->transform.coefficients[4];
+    params->block_nonzero[4] = context->decode_intra_block(context, block);
+    block->dc_predictor = &context->dc_predictor_cr;
+    block->coefficients = context->transform.coefficients[5];
+    params->block_nonzero[5] = context->decode_intra_block(context, block);
+    DCT_FsriTrans6Blk(params);
+    return 0;
+}
+
+void MPVCDEC_InitFrm(MPVContext* context)
+{
+}

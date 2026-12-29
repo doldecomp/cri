@@ -1,0 +1,29 @@
+#include "runtime/cstdio.h"
+#include "cri/lsc.h"
+
+LSCErrCallback lsc_err_func = 0;
+void* lsc_err_obj = 0;
+char lsc_err_msg[256];
+
+void LSC_CallErrFunc(const char* format, ...)
+{
+    __va_list arguments;
+
+    va_start(arguments, format);
+    vsprintf(lsc_err_msg, format, arguments);
+    if (lsc_err_func != 0) {
+        lsc_err_func(lsc_err_obj, lsc_err_msg);
+    }
+    va_end(arguments);
+}
+
+void LSC_EntryErrFunc(LSCErrCallback callback, void* object)
+{
+    if (callback == 0) {
+        lsc_err_func = 0;
+        lsc_err_obj = 0;
+    } else {
+        lsc_err_func = callback;
+        lsc_err_obj = object;
+    }
+}

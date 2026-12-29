@@ -1,0 +1,407 @@
+#include "cri/svm.h"
+#include "runtime/cstdio.h"
+#include "runtime/cstdlib.h"
+#include "runtime/cstring.h"
+#include "cri/mfci.h"
+#include "cri/cri_build.h"
+
+#define MFCI_MAX_HANDLES 40
+#define MFCI_DEFAULT_SECTOR_LENGTH 0x800
+
+typedef struct MfCiObject {
+    signed char used;
+    signed char status;
+    unsigned char reserved_02[2];
+    s32 sector_length;
+    s32 file_size;
+    s32 sector_count;
+    s32 sector_position;
+    s32 transfer_length;
+    s32 request_sectors;
+    char filename[20];
+    s32 source_offset;
+    s32 request_length;
+} MfCiObject;
+
+CvFsStatus mfCiGetStat(void* object);
+void mfCiEntryErrFunc(CvFsErrorCallback callback, void* object);
+
+const char* const volatile mfci_build =
+    "\nMFCI/GC Ver.1.09 Build:" MFCI_BUILD_DATE " " MFCI_BUILD_TIME "\n";
+
+CvFsErrorCallback mfci_err_func;
+void* mfci_err_obj;
+char mfci_err_str[300];
+MfCiObject mfci_obj[MFCI_MAX_HANDLES];
+
+static int mfci_init_flag;
+
+extern CvFsInterface mfci_vtbl;
+
+static void mfci_call_errfn(const char* message, void* handle)
+{
+    if (mfci_err_func != 0) {
+        mfci_err_func(mfci_err_obj, message, handle);
+    }
+}
+
+MfCiObject* mfCiOpenEntry(int entry, int mode)
+{
+    MfCiObject* handle;
+
+    if (entry < 0 || entry >= MFCI_MAX_HANDLES) {
+        sprintf(mfci_err_str,
+                "E1041001:invalid entry number.(mfCiOpenEntry)");
+        mfci_call_errfn(mfci_err_str, 0);
+        return 0;
+    }
+    if (mode != 0) {
+        sprintf(mfci_err_str,
+                "E1041002:rw is illigal.(mfCiOpenEntry)");
+        mfci_call_errfn(mfci_err_str, 0);
+        return 0;
+    }
+    handle = &mfci_obj[entry];
+    if (handle->used != 0) {
+        sprintf(mfci_err_str,
+                "E1041002:not enough handle resource.(mfCiOpenEntry)");
+        mfci_call_errfn(mfci_err_str, 0);
+        return 0;
+    }
+    mfci_init_flag = 1;
+    handle->used = 1;
+    return handle;
+}
+
+RETAIL_LAYOUT_CHECK(MfCiObjectSizeCheck, sizeof(MfCiObject) == 0x38);
+RETAIL_LAYOUT_CHECK(CvFsInterfaceSizeCheck, sizeof(CvFsInterface) == 0x68);
+
+static inline int mfci_ByteToSct(int sector_length, int byte_count)
+{
+    int sector_count;
+
+    sector_count = sector_length;
+    sector_count += byte_count;
+    return (sector_count - 1) / sector_length;
+}
+
+static MfCiObject* mfci_alloc(void)
+{
+    MfCiObject* handle = 0;
+    int index;
+
+    for (index = 0; index < MFCI_MAX_HANDLES; index++) {
+        if (mfci_obj[index].used == 0) {
+            handle = &mfci_obj[index];
+            break;
+        }
+    }
+    return handle;
+}
+
+static unsigned char* mfci_get_adr_size(const char* filename,
+                                        int* file_size)
+{
+    char* end;
+    uptr address;
+
+    if (strlen(filename) != 17) {
+        sprintf(mfci_err_str,
+                "E01100308:length of '%s' is not 17 bytes.(mfci_get_adr_size)",
+                filename);
+        mfci_call_errfn(mfci_err_str, 0);
+    }
+    if (filename[8] != '.') {
+        sprintf(mfci_err_str,
+                "E01100309:illegal file name format '%s'(mfci_get_adr_size)",
+                filename);
+        mfci_call_errfn(mfci_err_str, 0);
+    }
+
+    end = (char*)filename;
+    address = strtoul(filename, &end, 16);
+    if (*end != '\0') {
+        end++;
+    }
+    if (file_size != 0) {
+        *file_size = strtoul(end, &end, 16);
+    }
+    return (unsigned char*)address;
+}
+
+int mfCiGetNumTr(void* object)
+{
+    MfCiObject* handle = object;
+
+    if (handle == 0) {
+        mfci_call_errfn("E0092912:handl is null.", 0);
+        return 0;
+    }
+    return handle->transfer_length;
+}
+
+void mfCiSetSctLen(void* object, int sector_length)
+{
+    MfCiObject* handle = object;
+    int byte_position;
+
+    if (handle == 0) {
+        mfci_call_errfn("E0040302:handl is null.", 0);
+        return;
+    }
+
+    byte_position = handle->sector_position * handle->sector_length;
+    handle->sector_length = sector_length;
+    handle->sector_count =
+        mfci_ByteToSct(handle->sector_length, handle->file_size);
+    handle->sector_position = byte_position / handle->sector_length;
+    handle->transfer_length = handle->request_sectors * sector_length;
+}
+
+int mfCiGetSctLen(void* object)
+{
+    MfCiObject* handle = object;
+
+    if (handle == 0) {
+        mfci_call_errfn("E0040301:handl is null.", 0);
+        return 0;
+    }
+    return handle->sector_length;
+}
+
+CvFsStatus mfCiGetStat(void* object)
+{
+    MfCiObject* handle = object;
+
+    if (handle == 0) {
+        mfci_call_errfn("E0092912:handl is null.", 0);
+        return CVFS_STATUS_IDLE;
+    }
+    return handle->status;
+}
+
+void mfCiStopTr(void* object)
+{
+    MfCiObject* handle = object;
+
+    if (handle == 0) {
+        mfci_call_errfn("E0092912:handl is null.", 0);
+        return;
+    }
+
+    SVM_Lock();
+    handle->status = CVFS_STATUS_IDLE;
+    SVM_Unlock();
+}
+
+int mfCiReqRd(void* object, int sectors, void* buffer)
+{
+    MfCiObject* handle = object;
+    unsigned char* source;
+    int file_size;
+    int available_length;
+    int request_sectors;
+    int sector_length;
+    int source_offset;
+    int request_length;
+
+    if (handle == 0) {
+        mfci_call_errfn("E01100307:handl is null.", 0);
+        return 0;
+    }
+    if (sectors < 0) {
+        mfci_call_errfn("E01100308:nsct < 0.(mfCiReqRd)", handle);
+        return 0;
+    }
+    if (buffer == 0) {
+        mfci_call_errfn("E01100309:buf is null.(mfCiReqRd)", handle);
+        return 0;
+    }
+    if (sectors == 0) {
+        handle->status = CVFS_STATUS_COMPLETE;
+        return 0;
+    }
+    if (handle->status == CVFS_STATUS_TRANSFERRING) {
+        return 0;
+    }
+
+    SVM_Lock();
+    handle->transfer_length = 0;
+    request_sectors = handle->sector_count - handle->sector_position;
+    if (sectors < request_sectors) {
+        request_sectors = sectors;
+    }
+    handle->request_sectors = request_sectors;
+    sector_length = handle->sector_length;
+    source_offset = handle->sector_position * sector_length;
+    request_length = handle->request_sectors * sector_length;
+    if (request_length == 0) {
+        handle->status = CVFS_STATUS_COMPLETE;
+        SVM_Unlock();
+        return 0;
+    }
+    handle->source_offset = source_offset;
+    handle->request_length = request_length;
+    handle->status = CVFS_STATUS_TRANSFERRING;
+
+    source = mfci_get_adr_size(handle->filename, &file_size);
+    available_length = handle->request_length;
+    if (available_length > file_size - handle->source_offset) {
+        available_length = file_size - handle->source_offset;
+    }
+    SVM_Unlock();
+
+    memcpy(buffer, source + handle->source_offset, handle->request_length);
+    memset((unsigned char*)buffer + available_length, 0,
+           handle->request_length - available_length);
+
+    SVM_Lock();
+    handle->transfer_length =
+        handle->request_sectors * handle->sector_length;
+    handle->sector_position += handle->request_sectors;
+    handle->status = CVFS_STATUS_COMPLETE;
+    SVM_Unlock();
+    return handle->request_sectors;
+}
+
+int mfCiTell(void* object)
+{
+    MfCiObject* handle = object;
+
+    if (handle == 0) {
+        mfci_call_errfn("E01100306:handl is null.", 0);
+        return 0;
+    }
+    return handle->sector_position;
+}
+
+int mfCiSeek(void* object, int offset, int origin)
+{
+    MfCiObject* handle = object;
+
+    if (handle == 0) {
+        mfci_call_errfn("E01100305:handl is null.", 0);
+        return 0;
+    }
+
+    SVM_Lock();
+    if (origin == 0) {
+        handle->sector_position = offset;
+    } else if (origin == 2) {
+        handle->sector_position = handle->sector_count + offset;
+    } else if (origin == 1) {
+        handle->sector_position += offset;
+    }
+    handle->sector_position = (handle->sector_position < handle->sector_count) ? handle->sector_position : handle->sector_count;
+    handle->sector_position = (handle->sector_position > 0) ? handle->sector_position : 0;
+    SVM_Unlock();
+    return handle->sector_position;
+}
+
+void mfCiClose(void* object)
+{
+    MfCiObject* handle = object;
+
+    if (handle != 0) {
+        mfCiStopTr(handle);
+        if (handle->used == 1) {
+            handle->used = 0;
+            memset(handle, 0, sizeof(*handle));
+        }
+    }
+}
+
+void* mfCiOpen(const char* filename, void* parameter, int mode)
+{
+    MfCiObject* handle;
+    int file_size;
+
+    if (filename == 0) {
+        mfci_call_errfn("E01100301:fname is null.(mfCiOpen)", 0);
+        return 0;
+    }
+    if (mode != 0) {
+        mfci_call_errfn("E01100302:rw is illigal.(mfCiOpen)", 0);
+        return 0;
+    }
+
+    handle = mfci_alloc();
+    if (handle == 0) {
+        if (mfci_err_func != 0) {
+            mfci_err_func(
+                mfci_err_obj,
+                "E01100303:not enough handle resource.(mfCiOpen)", 0);
+        }
+        return 0;
+    }
+
+    strcpy(handle->filename, filename);
+    handle->sector_length = MFCI_DEFAULT_SECTOR_LENGTH;
+    mfci_get_adr_size(handle->filename, &file_size);
+    handle->file_size = file_size;
+    handle->sector_count =
+        mfci_ByteToSct(handle->sector_length, handle->file_size);
+    handle->sector_position = 0;
+    handle->request_sectors = 0;
+    handle->transfer_length = 0;
+    handle->status = CVFS_STATUS_IDLE;
+    handle->used = 1;
+    return handle;
+}
+
+int mfCiGetFileSize(const char* filename)
+{
+    int file_size;
+
+    mfci_get_adr_size(filename, &file_size);
+    return file_size;
+}
+
+void mfCiEntryErrFunc(CvFsErrorCallback callback, void* object)
+{
+    mfci_err_func = callback;
+    mfci_err_obj = object;
+}
+
+void mfCiExecServer(void)
+{
+    s32 index;
+
+    for (index = 0; index < MFCI_MAX_HANDLES; index++) {
+    }
+}
+
+CvFsInterface* mfCiGetInterface(void)
+{
+    mfci_build;
+    return &mfci_vtbl;
+}
+
+CvFsInterface mfci_vtbl = {
+    mfCiExecServer,
+    mfCiEntryErrFunc,
+    mfCiGetFileSize,
+    0,
+    mfCiOpen,
+    mfCiClose,
+    mfCiSeek,
+    mfCiTell,
+    mfCiReqRd,
+    0,
+    mfCiStopTr,
+    mfCiGetStat,
+    mfCiGetSctLen,
+    mfCiSetSctLen,
+    mfCiGetNumTr,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+};

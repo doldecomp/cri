@@ -1,0 +1,306 @@
+#include "sofdec/mws_sound.h"
+#include "cri/adxt_internal.h"
+#include "movie/mwsfx.h"
+#include "sofdec/sfd_transport.h"
+#include "sofdec/sfd_player.h"
+#include "cri/adx_mgc.h"
+#include "sofdec/mwsfd.h"
+#include "cri/lsc.h"
+
+static int mwSfdExecDecSvrHndl(MwsPlayer* player);
+
+static const char invalid_handle[] =
+    "E2011101: MWSFSVR_IsSvrBdrHndl: handle is invalid.";
+
+extern int mwg_field_no;
+extern MwsPlayer* mwsfd_hn_last;
+
+static inline void mwsfd_SetSleepBdr(MwsPlayer* player, int value)
+{
+    MwsLibraryWork* work = MWSFLIB_GetLibWorkPtr();
+
+    player->sleeping_server = value;
+    work->sleeping_server = value;
+}
+
+static inline void mwsfd_ClrSleepBdr(MwsPlayer* player)
+{
+    mwsfd_SetSleepBdr(player, 0);
+}
+
+static inline void mwsfd_SleepLoop(MwsPlayer* player)
+{
+    int i;
+
+    for (i = 0; i < 10; i++) {
+        mwsfd_SetSleepBdr(player, 1);
+        ADXM_WaitVsync();
+        mwsfd_ClrSleepBdr(player);
+        if (player->in_mwply_server == 0) break;
+    }
+}
+
+void mwlSfdSleepDecSvr(MwsPlayer* player)
+{
+    mwPlySaveRsc();
+    mwsfd_SetSleepBdr(player, 1);
+    MWSFSVM_GotoIdleBorder();
+    mwsfd_ClrSleepBdr(player);
+    mwPlyRestoreRsc();
+    if (player->in_mwply_server == 1) mwsfd_SleepLoop(player);
+}
+
+void MWSFSVR_SetHnSfdSvrFlg(MwsPlayer* player, int enabled)
+{
+    player->in_sfd_server = enabled;
+}
+
+void MWSFSVR_SetHnMwplySvrFlg(MwsPlayer* player, int enabled)
+{
+    player->in_mwply_server = enabled;
+}
+
+void MWSFSVR_SetMwsfdSvrFlg(int enabled)
+{
+    MwsLibraryWork* work = MWSFLIB_GetLibWorkPtr();
+    work->server_lock = enabled;
+}
+
+#pragma dont_inline on
+int mwsfd_ExecSvrHndl(void* object)
+{
+    MwsPlayer* player = object;
+    SfdHandle* sfd;
+
+    sfd = player->sfd;
+    player->in_mwply_server = 1;
+    if (player->active != 1) {
+        player->in_mwply_server = 0;
+        return 0;
+    }
+    mwsfd_hn_last = player;
+    player->in_sfd_server = 1;
+    SFD_ExecOne(sfd);
+    player->in_sfd_server = 0;
+    if (player->status == 0) {
+        player->decoder_server_active = 0;
+    } else {
+        player->decoder_server_active = 1;
+        mwSfdExecDecSvrHndl(player);
+    }
+    player->in_mwply_server = 0;
+    return SFD_IsHnSvrWait(sfd) != 1;
+}
+
+int mwSfdExecSvrHndl(MwsPlayer* player)
+{
+    if (mwsfd_init_flag != 1) return 0;
+    if (player == 0) {
+        MWSFSVM_Error("E1071901 mwPlyExecSvrHndl: NULL handle.");
+        return 0;
+    }
+    if (player->active != 1) return 0;
+    if (player->in_mwply_server == 1) return 0;
+    if (MWSFLIB_GetLibWorkPtr()->sleeping_server == 1) return 0;
+    return mwsfd_ExecSvrHndl(player);
+}
+
+int MWSFSVR_DecodeServer(void* object)
+{
+    MwsLibraryWork* work;
+    MwsLibraryWork* callback_work;
+    MwsPlayer* player;
+    MwsServerBorderCallback callback;
+    void* callback_object;
+    int index;
+    int server_wait;
+
+    if (mwsfd_init_flag != 1) return 0;
+    work = MWSFLIB_GetLibWorkPtr();
+    if (MWSFSVM_TestAndSet(&work->server_lock) == 0) return 0;
+    callback_work = MWSFLIB_GetLibWorkPtr();
+    callback = callback_work->enter_server;
+    callback_object = callback_work->enter_server_object;
+    if (callback != 0) {
+        callback(callback_object);
+    }
+    for (index = 0; index < 8; index++) {
+        player = &work->players[index];
+        if (player != 0) {
+            mwSfdExecSvrHndl(player);
+        }
+    }
+    work = MWSFLIB_GetLibWorkPtr();
+    work->server_lock = 0;
+    server_wait = SFD_IsSvrWait() != 1;
+    callback_work = MWSFLIB_GetLibWorkPtr();
+    callback = callback_work->leave_server;
+    callback_object = callback_work->leave_server_object;
+    if (callback != 0) {
+        callback(callback_object);
+    }
+    if (server_wait == 0 && MWSFLIB_GetLibWorkPtr()->sleeping_server != 1) {
+        callback_work = MWSFLIB_GetLibWorkPtr();
+        callback = callback_work->idle_server;
+        callback_object = callback_work->idle_server_object;
+        if (callback != 0) {
+            callback(callback_object);
+        }
+    }
+    return server_wait;
+}
+#pragma dont_inline reset
+
+void mwSfdVsync(void)
+{
+    MwsLibraryWork* work;
+
+    mwg_field_no++;
+    mwg_vcnt++;
+    if (mwsfd_init_flag == 1) {
+        work = MWSFLIB_GetLibWorkPtr();
+        if (MWSFSVM_TestAndSet(&work->vsync_lock) != 0) {
+            if (mwsfd_init_flag == 1) {
+                SFD_VbIn();
+            }
+            work->vsync_lock = 0;
+        }
+    }
+}
+
+int MWSFSVR_IdleThrdProc(void* object)
+{
+    int result = 0;
+    if (ADXM_IsSetupThrd() == 1 &&
+        MWSFLIB_GetLibWorkPtr()->server_mode != 1) {
+        result = MWSFSVR_DecodeServer(object);
+    }
+    return result;
+}
+
+int MWSFSVR_MainThrdProc(void* object)
+{
+    int result = 0;
+    if (ADXM_IsSetupThrd() == 1) {
+        if (MWSFLIB_GetLibWorkPtr()->server_mode == 1) {
+            result = MWSFSVR_DecodeServer(object);
+        }
+    } else {
+        mwSfdVsync();
+        result = MWSFSVR_DecodeServer(object);
+    }
+    return result;
+}
+
+int MWSFSVR_VsyncThrdProc(void* object)
+{
+    if (ADXM_IsSetupThrd() == 1) {
+        mwSfdVsync();
+        return 0;
+    }
+    return 0;
+}
+
+static int mwSfdExecDecSvrHndl(MwsPlayer* player)
+{
+    SfdHandle* sfd;
+
+    switch (player->status) {
+    case 0:
+        break;
+    case 1: {
+        int stream_result;
+
+        sfd = player->sfd;
+        if (player->start_requested == 1) {
+            if (MWSTM_GetStat(player->stream) == 2) {
+                stream_result = -1;
+            } else {
+                if (player->supply_sj != 0) {
+                    SJ_Reset(player->supply_sj);
+                }
+                MWSTM_SetFileRange(player->stream, player->filename,
+                                   player->directory, player->file_offset,
+                                   player->file_sectors);
+                if (MWSTM_ReqStart(player->stream) == -1) {
+                    player->status = 4;
+                    MWSFLIB_SetErrCode(-0x66);
+                    MWSFSVM_Error("E211141 MWSTM_ReqStart: can't start '%s'",
+                                  player->filename);
+                    player->start_requested = 0;
+                    stream_result = -1;
+                } else {
+                    MWSFCRE_SetSupplySj(player);
+                    stream_result = 1;
+                }
+            }
+            if (stream_result == 1) player->start_requested = 0;
+        }
+
+        if (player->sound.active == 1) {
+            MwsStHandle* sound = &player->sound;
+            int sfd_status = SFD_GetHnStat(player->sfd);
+            int sound_status = MWSST_GetStat(sound);
+
+            if (sfd_status == 3 &&
+                (sound_status == 2 ||
+                 SJ_GetNumData(sound->stream, 1) == 0)) {
+                mwPlySfdStart(player);
+                if (player->paused == 0) mwSfdPause(player, 0);
+                if (player->concat_play == 1 &&
+                    SFD_SetConcatPlay(player->sfd) != 0) {
+                    MWSFSVM_Error("E99072103 mwPlyStartXX: can't link stream");
+                }
+                if (player->paused == 0) MWSST_Pause(sound, 0);
+            }
+        } else if (SFD_GetHnStat(player->sfd) == 3) {
+            mwPlySfdStart(player);
+            if (player->paused == 0) mwSfdPause(player, 0);
+            if (player->concat_play == 1 &&
+                SFD_SetConcatPlay(player->sfd) != 0) {
+                MWSFSVM_Error("E99072103 mwPlyStartXX: can't link stream");
+            }
+        }
+        {
+            int sfd_status = SFD_GetHnStat(sfd);
+
+            if (sfd_status == 4 || sfd_status == 6) {
+                player->status = 2;
+                MWSFSFX_DecideCompoMode(player);
+            }
+        }
+        break;
+    }
+    case 2: {
+        sfd = player->sfd;
+        if (player->concat_stop_requested == 1) {
+            if (LSC_GetNumStm(player->loader) == 0) {
+                if (SFD_TermSupply(sfd) != 0) {
+                    MWSFSVM_Error("E99072102 mwlSfdExecDecSvrPlaying: can't term");
+                }
+                player->concat_stop_requested = 0;
+            }
+        } else {
+            mwPlyChkSupply(player);
+        }
+        if (SFD_GetHnStat(sfd) == 6) player->status = 3;
+        break;
+    }
+    case 3:
+        break;
+    }
+
+    if (player->stream != 0 && MWSTM_IsFsStatErr(player->stream) != 0) {
+        player->status = 4;
+    }
+    if (player->loader != 0 && MWSFLSC_IsFsStatErr(player->loader) == 1) {
+        player->status = 4;
+    }
+    MWSFSEE_ChkSupply(player);
+    return 0;
+}
+
+static int mwsfd_svr_bdr_cnt;
+MwsPlayer* mwsfd_hn_last;
+int mwg_vcnt;
+int mwg_field_no;
